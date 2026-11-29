@@ -37,13 +37,22 @@ class ScraperUtils {
     return 'Leilão';
   }
 
-  static String slugify(String text) {
-    const withDia = 'áàãâäéèêëíìîïóòõôöúùûüçñ';
-    const withoutDia = 'aaaaaeeeeiiiiooooouuuucn';
-    var res = text.toLowerCase().trim();
+  static String normalizeText(String text) {
+    const withDia = 'áàãâäéèêëíìîïóòõôöúùûüçñÁÀÃÂÄÉÈÊËÍÌÎÏÓÒÕÔÖÚÙÛÜÇÑ';
+    const withoutDia = 'aaaaaeeeeiiiiooooouuuucnAAAAAEEEEIIIIOOOOOUUUUCN';
+    var res = text.trim();
     for (int i = 0; i < withDia.length; i++) {
       res = res.replaceAll(withDia[i], withoutDia[i]);
     }
+    return res.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
+  static bool hasAccents(String text) {
+    return RegExp(r'[áàãâäéèêëíìîïóòõôöúùûüçñÁÀÃÂÄÉÈÊËÍÌÎÏÓÒÕÔÖÚÙÛÜÇÑ]').hasMatch(text);
+  }
+
+  static String slugify(String text) {
+    var res = normalizeText(text);
     res = res.replaceAll(RegExp(r'[^a-z0-9]+'), '-');
     return res.replaceAll(RegExp(r'^-+|-+$'), '');
   }

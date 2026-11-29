@@ -8,6 +8,7 @@ import '../models/fonte_dados.dart';
 import '../models/token_pool.dart';
 import '../models/log_cron.dart';
 import '../models/alerta_imovel.dart';
+import '../services/scrapers/scraper_utils.dart';
 
 class DBHelper {
   static final DBHelper instance = DBHelper._init();
@@ -27,7 +28,7 @@ class DBHelper {
 
     return await openDatabase(
       path,
-      version: 4,
+      version: 5,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
     );
@@ -227,6 +228,38 @@ class DBHelper {
       ''');
       await _updateSpecificDrivers(db);
     }
+    if (oldVersion < 5) {
+      await _deduplicateDatabase(db);
+    }
+  }
+
+  Future<void> _deduplicateDatabase(Database db) async {
+    try {
+      final rows = await db.query('imoveis', orderBy: 'id DESC');
+      final seen = <String>{};
+      final idsToDelete = <int>[];
+      for (final r in rows) {
+        final mat = (r['numero_matricula'] ?? '').toString().trim();
+        final link = (r['link_original'] ?? '').toString().trim().toLowerCase();
+        final key = mat.isNotEmpty
+            ? 'mat_${r['uf']}_$mat'
+            : (link.isNotEmpty
+                ? 'lnk_$link'
+                : 'txt_${ScraperUtils.normalizeText('${r['titulo']}_${r['cidade']}_${r['uf']}')}');
+        if (seen.contains(key)) {
+          idsToDelete.add(r['id'] as int);
+        } else {
+          seen.add(key);
+        }
+      }
+      if (idsToDelete.isNotEmpty) {
+        final batch = db.batch();
+        for (final id in idsToDelete) {
+          batch.delete('imoveis', where: 'id = ?', whereArgs: [id]);
+        }
+        await batch.commit(noResult: true);
+      }
+    } catch (_) {}
   }
 
   Future _seedInitialData(Database db) async {
@@ -600,20 +633,6 @@ class DBHelper {
       whereArgs.add(dataFinal);
     }
 
-    if (municipios != null && municipios.isNotEmpty) {
-      final mClauses = municipios.map((_) => "cidade LIKE ?").join(" OR ");
-      whereClauses.add("($mClauses)");
-      for (var m in municipios) {
-        whereArgs.add('%$m%');
-      }
-    }
-
-    if (busca != null && busca.trim().isNotEmpty) {
-      whereClauses.add("(titulo LIKE ? OR endereco LIKE ? OR cidade LIKE ? OR nome_leiloeiro LIKE ? OR numero_matricula LIKE ?)");
-      final b = '%${busca.trim()}%';
-      whereArgs.addAll([b, b, b, b, b]);
-    }
-
     String orderBy = 'COALESCE(desconto, 0) DESC, id DESC';
     switch (ordem) {
       case 'desconto_asc':
@@ -641,11 +660,42 @@ class DBHelper {
       where: whereClauses.join(' AND '),
       whereArgs: whereArgs,
       orderBy: orderBy,
-      limit: limit,
-      offset: offset,
     );
 
-    return result.map((json) => Imovel.fromMap(json)).toList();
+    final munNorms = (municipios ?? []).map((m) => ScraperUtils.normalizeText(m)).where((m) => m.isNotEmpty).toList();
+    final buscaNorm = (busca != null && busca.trim().isNotEmpty) ? ScraperUtils.normalizeText(busca) : '';
+
+    final seen = <String>{};
+    final List<Imovel> filtered = [];
+
+    for (final row in result) {
+      final im = Imovel.fromMap(row);
+
+      if (munNorms.isNotEmpty) {
+        final cNorm = ScraperUtils.normalizeText(im.cidade);
+        if (!munNorms.any((m) => cNorm.contains(m) || m.contains(cNorm))) continue;
+      }
+
+      if (buscaNorm.isNotEmpty) {
+        final blob = ScraperUtils.normalizeText('${im.titulo} ${im.endereco} ${im.cidade} ${im.nomeLeiloeiro ?? ''} ${im.numeroMatricula ?? ''}');
+        if (!blob.contains(buscaNorm)) continue;
+      }
+
+      final mat = (im.numeroMatricula ?? '').trim();
+      final dedupKey = mat.isNotEmpty
+          ? 'mat_${im.uf}_$mat'
+          : (im.linkOriginal.trim().isNotEmpty
+              ? 'lnk_${im.linkOriginal.trim().toLowerCase()}'
+              : 'txt_${ScraperUtils.normalizeText('${im.titulo}_${im.cidade}_${im.uf}')}');
+
+      if (seen.contains(dedupKey)) continue;
+      seen.add(dedupKey);
+      filtered.add(im);
+    }
+
+    if (offset >= filtered.length) return [];
+    final end = (offset + limit).clamp(0, filtered.length);
+    return filtered.sublist(offset, end);
   }
 
   Future<List<String>> getCidadesByUf(String uf) async {
@@ -654,7 +704,17 @@ class DBHelper {
       "SELECT DISTINCT cidade FROM imoveis WHERE uf = ? AND cidade IS NOT NULL AND cidade != '' ORDER BY cidade ASC",
       [uf.toUpperCase()],
     );
-    return res.map((r) => r['cidade'] as String).toList();
+    final Map<String, String> unique = {};
+    for (final r in res) {
+      final raw = (r['cidade'] as String).trim();
+      if (raw.isEmpty) continue;
+      final norm = ScraperUtils.normalizeText(raw);
+      if (!unique.containsKey(norm) || (!ScraperUtils.hasAccents(unique[norm]!) && ScraperUtils.hasAccents(raw))) {
+        unique[norm] = ScraperUtils.titleCase(raw);
+      }
+    }
+    final list = unique.values.toList()..sort();
+    return list;
   }
 
   Future<int> countImoveis() async {
@@ -663,16 +723,28 @@ class DBHelper {
     return Sqflite.firstIntValue(res) ?? 0;
   }
 
-  /// Upsert inteligente: preserva campos enriquecidos existentes se o novo payload vier nulo
+  /// Upsert inteligente: evita duplicação por hash, link_original ou matrícula+UF e preserva detalhes enriquecidos
   Future<String> upsertImovel(Imovel imovel, {int? filtroId}) async {
     final db = await instance.database;
     final hash = imovel.hashImovel.isNotEmpty
         ? imovel.hashImovel
         : 'hash_${imovel.linkOriginal.hashCode.abs()}';
 
-    final existing = await db.query('imoveis', where: 'hash_imovel = ?', whereArgs: [hash], limit: 1);
+    var existing = await db.query('imoveis', where: 'hash_imovel = ?', whereArgs: [hash], limit: 1);
+    if (existing.isEmpty && imovel.linkOriginal.trim().isNotEmpty) {
+      existing = await db.query('imoveis', where: 'link_original = ?', whereArgs: [imovel.linkOriginal.trim()], limit: 1);
+    }
+    if (existing.isEmpty && imovel.numeroMatricula != null && imovel.numeroMatricula!.trim().isNotEmpty) {
+      existing = await db.query(
+        'imoveis',
+        where: 'numero_matricula = ? AND uf = ?',
+        whereArgs: [imovel.numeroMatricula!.trim(), imovel.uf.toUpperCase()],
+        limit: 1,
+      );
+    }
+
     final map = imovel.toMap();
-    map['hash_imovel'] = hash;
+    map['hash_imovel'] = existing.isNotEmpty ? existing.first['hash_imovel'] : hash;
     map['atualizado_em'] = DateTime.now().toIso8601String();
     if (filtroId != null) {
       map['filtro_id'] = filtroId;
@@ -687,7 +759,7 @@ class DBHelper {
           map[key] = oldVal;
         }
       }
-      await db.update('imoveis', map, where: 'hash_imovel = ?', whereArgs: [hash]);
+      await db.update('imoveis', map, where: 'id = ?', whereArgs: [old['id']]);
       return 'updated';
     } else {
       await db.insert('imoveis', map);
@@ -757,6 +829,17 @@ class DBHelper {
       'detalhes': log.detalhes,
       'executado_em': log.executadoEm,
     });
+  }
+
+  /// Apaga TODOS os imóveis, favoritos, alertas, logs e cache (zera o banco de dados)
+  Future<void> wipeAllData() async {
+    final db = await instance.database;
+    await db.delete('imoveis');
+    await db.delete('favoritos');
+    await db.delete('alertas_imoveis');
+    await db.delete('logs_cron');
+    await db.delete('cache_kv');
+    await db.rawUpdate('UPDATE fontes_dados SET total_coletados = 0, ultima_coleta = NULL');
   }
 
   Future resetDatabase() async {

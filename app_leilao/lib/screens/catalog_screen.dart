@@ -8,6 +8,7 @@ import '../database/db_helper.dart';
 import '../models/fonte_dados.dart';
 import '../models/imovel.dart';
 import '../services/scraper_service.dart';
+import '../services/scrapers/scraper_utils.dart';
 import '../widgets/property_card.dart';
 import '../widgets/property_detail_modal.dart';
 import '../widgets/property_list.dart';
@@ -80,21 +81,34 @@ class _CatalogScreenState extends State<CatalogScreen> {
 
   Future<void> _loadCidadesForUf(String targetUf) async {
     final dbCidades = await DBHelper.instance.getCidadesByUf(targetUf);
-    final merged = <String>{...dbCidades};
+    final Map<String, String> unique = {};
     final qtyMap = <String, int>{};
+
+    void addCity(String raw, [int? qty]) {
+      final clean = raw.trim();
+      if (clean.isEmpty) return;
+      final norm = ScraperUtils.normalizeText(clean);
+      if (!unique.containsKey(norm) || (!ScraperUtils.hasAccents(unique[norm]!) && ScraperUtils.hasAccents(clean))) {
+        unique[norm] = ScraperUtils.titleCase(clean);
+      }
+      final display = unique[norm]!;
+      if (qty != null && qty > 0) {
+        qtyMap[display] = (qtyMap[display] ?? 0) > qty ? qtyMap[display]! : qty;
+      }
+    }
+
+    for (final c in dbCidades) {
+      addCity(c);
+    }
 
     try {
       final onlineCidades = await ScraperService.getMunicipiosOnline(targetUf);
       for (final c in onlineCidades) {
-        final nome = (c['nome'] ?? '').toString();
-        if (nome.isNotEmpty) {
-          merged.add(nome);
-          qtyMap[nome] = (c['qty'] as int?) ?? 0;
-        }
+        addCity((c['nome'] ?? '').toString(), c['qty'] as int?);
       }
     } catch (_) {}
 
-    final sorted = merged.toList()..sort();
+    final sorted = unique.values.toList()..sort();
     if (mounted) {
       setState(() {
         cidadesDisponiveis = sorted;

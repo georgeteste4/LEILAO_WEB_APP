@@ -105,7 +105,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text('Geo Busca Imóveis', style: TextStyle(color: AppColors.textMainOf(context), fontSize: 16, fontWeight: FontWeight.w800)),
-                      Text('Versão v2.0.0 (Build 12)', style: AppTheme.mono(fontSize: 11.5, color: AppColors.brand)),
+                      Text('Versão v2.0.1 (Build 13)', style: AppTheme.mono(fontSize: 11.5, color: AppColors.brand)),
                     ],
                   ),
                 ),
@@ -169,26 +169,64 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: 12),
           ShadCard(
             header: Text('Manutenção do Banco Local', style: TextStyle(color: AppColors.textMainOf(context), fontSize: 14, fontWeight: FontWeight.w700)),
-            content: Row(
+            content: Column(
               children: [
-                Expanded(
-                  child: ShadButton.outline(
-                    onPressed: () async {
-                      await DBHelper.instance.clearCache();
-                      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cache de cidades e estados limpo!')));
-                    },
-                    child: const Text('Limpar Cache'),
-                  ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: ShadButton.outline(
+                        onPressed: () async {
+                          await DBHelper.instance.clearCache();
+                          if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cache de cidades e estados limpo!')));
+                        },
+                        child: const Text('Limpar Cache'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: ShadButton.outline(
+                        onPressed: () async {
+                          await DBHelper.instance.resetDatabase();
+                          await _loadStats();
+                          if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Base padrão (Seed) restaurada!')));
+                        },
+                        child: const Text('Restaurar Seed'),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 8),
-                Expanded(
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
                   child: ShadButton.destructive(
                     onPressed: () async {
-                      await DBHelper.instance.resetDatabase();
-                      await _loadStats();
-                      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Banco local restaurado!')));
+                      final confirm = await showDialog<bool>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          backgroundColor: AppColors.surfaceOf(ctx),
+                          title: Text('Apagar Tudo?', style: TextStyle(color: AppColors.textMainOf(ctx), fontWeight: FontWeight.w700)),
+                          content: Text(
+                            'Isso irá apagar TODOS os imóveis, favoritos, alertas, logs e cache do aplicativo, deixando o banco zerado para novas buscas.',
+                            style: TextStyle(color: AppColors.textMutedOf(ctx), fontSize: 13),
+                          ),
+                          actions: [
+                            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+                            ShadButton.destructive(onPressed: () => Navigator.pop(ctx, true), child: const Text('Apagar Tudo')),
+                          ],
+                        ),
+                      );
+                      if (confirm == true) {
+                        await DBHelper.instance.wipeAllData();
+                        await _loadStats();
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Base de dados completamente zerada!')),
+                          );
+                        }
+                      }
                     },
-                    child: const Text('Resetar Base'),
+                    icon: const Icon(Icons.delete_forever_outlined, size: 17),
+                    child: const Text('Resetar & Apagar Toda Base de Dados'),
                   ),
                 ),
               ],
