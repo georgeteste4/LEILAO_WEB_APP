@@ -70,7 +70,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ShadButton(
             onPressed: () async {
               Navigator.pop(ctx);
-              await UpdateService.downloadAndInstall(info.apkUrl, (p) {
+              await UpdateService.downloadAndInstallApk(info.apkUrl, (p) {
                 if (mounted) setState(() => downloadProgress = p);
               });
             },

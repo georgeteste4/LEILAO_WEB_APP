@@ -273,20 +273,20 @@ class _CatalogScreenState extends State<CatalogScreen> {
           const Divider(height: 1),
           Expanded(
             child: ListView(
-              children: BrazilStates.states.entries.map((e) {
-                final selected = e.key == uf;
+              children: kEstadosBrasil.map((e) {
+                final selected = e.sigla == uf;
                 return ListTile(
-                  leading: ShadBadge(child: Text(e.key)),
-                  title: Text(e.value, style: TextStyle(color: AppColors.textMainOf(ctx), fontWeight: selected ? FontWeight.w700 : FontWeight.w500)),
+                  leading: ShadBadge(child: Text(e.sigla)),
+                  title: Text(e.nome, style: TextStyle(color: AppColors.textMainOf(ctx), fontWeight: selected ? FontWeight.w700 : FontWeight.w500)),
                   trailing: selected ? const Icon(Icons.check_circle, color: AppColors.brand) : null,
                   onTap: () {
                     Navigator.pop(ctx);
                     setState(() {
-                      uf = e.key;
+                      uf = e.sigla;
                       cidadesSelecionadas.clear();
                     });
                     loadProperties(resetPage: true);
-                    _loadCidadesForUf(e.key);
+                    _loadCidadesForUf(e.sigla);
                   },
                 );
               }).toList(),

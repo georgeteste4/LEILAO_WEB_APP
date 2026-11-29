@@ -5,7 +5,8 @@ import '../models/token_pool.dart';
 import '../services/scraper_service.dart';
 
 class TokenFormModal extends StatefulWidget {
-  const TokenFormModal({super.key});
+  final TokenPool? token;
+  const TokenFormModal({super.key, this.token});
 
   @override
   State<TokenFormModal> createState() => _TokenFormModalState();
@@ -19,6 +20,16 @@ class _TokenFormModalState extends State<TokenFormModal> {
   String? testResult;
   bool testSuccess = false;
 
+  @override
+  void initState() {
+    super.initState();
+    if (widget.token != null) {
+      tokenController.text = widget.token!.token;
+      limitController.text = widget.token!.limiteMensal.toString();
+      provedor = widget.token!.provedor;
+    }
+  }
+
   Future saveToken() async {
     final tok = tokenController.text.trim();
     if (tok.isEmpty) {
@@ -27,10 +38,13 @@ class _TokenFormModalState extends State<TokenFormModal> {
     }
 
     final t = TokenPool(
+      id: widget.token?.id,
       provedor: provedor,
       token: tok,
       limiteMensal: int.tryParse(limitController.text) ?? 1000,
-      ativo: true,
+      requisicoesUsadas: widget.token?.requisicoesUsadas ?? 0,
+      ativo: widget.token?.ativo ?? true,
+      estadoManual: widget.token?.estadoManual ?? 'ativo',
     );
 
     await DBHelper.instance.saveToken(t);
