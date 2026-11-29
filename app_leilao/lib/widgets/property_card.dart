@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import '../constants/app_theme.dart';
 import '../constants/colors.dart';
 import '../models/imovel.dart';
 import 'shad_components.dart';
@@ -13,7 +14,7 @@ class PropertyCard extends StatelessWidget {
   const PropertyCard({
     super.key,
     required this.imovel,
-    this.isFavorito = false,
+    required this.isFavorito,
     required this.onTap,
     required this.onToggleFavorito,
   });
@@ -21,247 +22,215 @@ class PropertyCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final fmt = NumberFormat.currency(locale: 'pt_BR', symbol: r'R$', decimalDigits: 0);
+    final hasDesc = imovel.desconto != null && imovel.desconto! > 0;
+    final econ = imovel.economia;
     final hasEncerramento = imovel.dataEncerramento != null && imovel.dataEncerramento!.trim().isNotEmpty;
-    final hasInclusao = imovel.dataInclusao != null && imovel.dataInclusao!.trim().isNotEmpty;
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppColors.border, width: 0.9),
-        boxShadow: const [
-          BoxShadow(color: Colors.black26, blurRadius: 6, offset: Offset(0, 2)),
-        ],
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        decoration: BoxDecoration(
+          color: AppColors.surfaceOf(context),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: AppColors.borderOf(context), width: 1),
+        ),
+        clipBehavior: Clip.antiAlias,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Imagem com Sobreposição Gradiente e Badges
             Stack(
               children: [
-                if (imovel.imagem.isNotEmpty)
-                  Image.network(
-                    imovel.imagem,
-                    height: 165,
-                    width: double.infinity,
-                    fit: BoxFit.cover,
-                    errorBuilder: (ctx, err, stack) => Container(
-                      height: 165,
-                      color: AppColors.surfaceElevated,
-                      child: const Center(
-                        child: Icon(Icons.home_work_outlined, color: AppColors.textDim, size: 44),
-                      ),
-                    ),
-                  )
-                else
-                  Container(
-                    height: 165,
-                    color: AppColors.surfaceElevated,
-                    child: const Center(
-                      child: Icon(Icons.home_work_outlined, color: AppColors.textDim, size: 44),
-                    ),
-                  ),
-
-                // Gradiente escuro sutil na base da foto
-                Positioned.fill(
-                  child: DecoratedBox(
+                imovel.imagem.isNotEmpty
+                    ? Image.network(
+                        imovel.imagem,
+                        height: 165,
+                        width: double.infinity,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) => _placeholder(context),
+                      )
+                    : _placeholder(context),
+                Positioned(
+                  top: 10,
+                  left: 10,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          Colors.transparent,
-                          Colors.black.withOpacity(0.7),
-                        ],
-                        stops: const [0.6, 1.0],
-                      ),
+                      color: Colors.black.withOpacity(0.72),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      imovel.fonteSlug.toUpperCase(),
+                      style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 0.4),
                     ),
                   ),
                 ),
-
-                // Badge Desconto Superior Esquerdo
-                if (imovel.desconto != null && imovel.desconto! > 0)
+                if (hasDesc)
                   Positioned(
                     top: 10,
-                    left: 10,
-                    child: ShadBadge.destructive(
+                    right: 10,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: AppColors.discount,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
                       child: Text(
-                        '-' + imovel.desconto!.round().toString() + '% OFF',
-                        style: const TextStyle(fontFamily: 'JetBrains Mono', fontWeight: FontWeight.w900),
+                        '-${imovel.desconto!.toStringAsFixed(0)}% OFF',
+                        style: AppTheme.mono(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white),
                       ),
                     ),
                   ),
-
-                // Botão de Favoritar Superior Direito
-                Positioned(
-                  top: 8,
-                  right: 8,
-                  child: Material(
-                    color: Colors.black45,
-                    shape: const CircleBorder(),
-                    child: InkWell(
-                      customBorder: const CircleBorder(),
-                      onTap: onToggleFavorito,
-                      child: Padding(
-                        padding: const EdgeInsets.all(7),
-                        child: Icon(
-                          isFavorito ? Icons.favorite : Icons.favorite_border,
-                          color: isFavorito ? AppColors.discountLight : Colors.white70,
-                          size: 18,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-
-                // Badge Fonte e Cidade na base da imagem
                 Positioned(
                   bottom: 8,
-                  left: 10,
-                  right: 10,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      ShadBadge.secondary(
-                        child: Text(imovel.fonteSlug.toUpperCase()),
+                  right: 8,
+                  child: InkWell(
+                    onTap: onToggleFavorito,
+                    borderRadius: BorderRadius.circular(20),
+                    child: Container(
+                      padding: const EdgeInsets.all(7),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withOpacity(0.65),
+                        shape: BoxShape.circle,
                       ),
-                      if (imovel.cidade.isNotEmpty)
-                        Text(
-                          imovel.cidade + '/' + imovel.uf,
-                          style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
-                        ),
-                    ],
+                      child: Icon(
+                        isFavorito ? Icons.favorite : Icons.favorite_border,
+                        color: isFavorito ? AppColors.discountLight : Colors.white,
+                        size: 18,
+                      ),
+                    ),
                   ),
                 ),
               ],
             ),
-
             Padding(
               padding: const EdgeInsets.all(14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  Row(
+                    children: [
+                      ShadBadge.secondary(child: Text(imovel.tipo)),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          '${imovel.cidade.isNotEmpty ? imovel.cidade : 'Localidade'} / ${imovel.uf}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: AppColors.textMutedOf(context), fontSize: 11.5, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
                   Text(
                     imovel.titulo,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: AppColors.textMain,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      height: 1.3,
-                    ),
+                    style: TextStyle(color: AppColors.textMainOf(context), fontSize: 14.5, fontWeight: FontWeight.w700, height: 1.25),
                   ),
-                  const SizedBox(height: 6),
-
-                  if (imovel.endereco.isNotEmpty)
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Icon(Icons.place_outlined, color: AppColors.textDim, size: 13),
-                        const SizedBox(width: 4),
-                        Expanded(
-                          child: Text(
-                            imovel.endereco,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(color: AppColors.textMuted, fontSize: 11),
-                          ),
-                        ),
-                      ],
-                    ),
-
-                  // Banner de Datas: Encerramento e Inclusão
-                  if (hasEncerramento || hasInclusao) ...[
-                    const SizedBox(height: 10),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: hasEncerramento ? AppColors.warningBg : AppColors.surfaceElevated,
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(
-                          color: hasEncerramento ? AppColors.warning.withOpacity(0.3) : AppColors.border,
-                          width: 0.8,
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            hasEncerramento ? Icons.alarm_on : Icons.calendar_today_outlined,
-                            color: hasEncerramento ? AppColors.warningLight : AppColors.textDim,
-                            size: 13,
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              hasEncerramento ? 'Encerramento: ' + imovel.dataEncerramento! : 'Inclusão: ' + imovel.dataInclusao!,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: hasEncerramento ? AppColors.warningLight : AppColors.textMuted,
-                                fontFamily: 'JetBrains Mono',
-                                fontSize: 11,
-                                fontWeight: hasEncerramento ? FontWeight.bold : FontWeight.normal,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
+                  if (imovel.endereco.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      imovel.endereco,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: AppColors.textDimOf(context), fontSize: 11.5),
                     ),
                   ],
-
                   const SizedBox(height: 12),
-                  const Divider(color: AppColors.border, height: 1),
-                  const SizedBox(height: 10),
-
-                  // Resumo Financeiro
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text('Avaliação', style: TextStyle(color: AppColors.textDim, fontSize: 10)),
-                          const SizedBox(height: 1),
-                          Text(
-                            imovel.valorAvaliacao != null ? fmt.format(imovel.valorAvaliacao) : '-',
-                            style: const TextStyle(
-                              color: AppColors.textDim,
-                              fontFamily: 'JetBrains Mono',
-                              fontSize: 12,
-                              decoration: TextDecoration.lineThrough,
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppColors.elevatedOf(context),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: AppColors.borderOf(context)),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('LANCE / VENDA', style: TextStyle(color: AppColors.textDimOf(context), fontSize: 9.5, fontWeight: FontWeight.w700)),
+                            const SizedBox(height: 2),
+                            Text(
+                              imovel.valorLeilao != null ? fmt.format(imovel.valorLeilao) : 'Sob Consulta',
+                              style: AppTheme.mono(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w800,
+                                color: AppColors.isDark(context) ? AppColors.successLight : AppColors.success,
+                              ),
                             ),
+                          ],
+                        ),
+                        if (imovel.valorAvaliacao != null)
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Text('AVALIAÇÃO', style: TextStyle(color: AppColors.textDimOf(context), fontSize: 9.5, fontWeight: FontWeight.w700)),
+                              const SizedBox(height: 2),
+                              Text(
+                                fmt.format(imovel.valorAvaliacao),
+                                style: AppTheme.mono(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                  color: AppColors.textDimOf(context),
+                                  decoration: TextDecoration.lineThrough,
+                                ),
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          const Text('Lance Mínimo', style: TextStyle(color: AppColors.textDim, fontSize: 10)),
-                          const SizedBox(height: 1),
-                          Text(
-                            imovel.valorLeilao != null ? fmt.format(imovel.valorLeilao) : 'Consulte',
-                            style: const TextStyle(
-                              color: AppColors.successLight,
-                              fontFamily: 'JetBrains Mono',
-                              fontSize: 16,
-                              fontWeight: FontWeight.w900,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
+                  if (econ != null || hasEncerramento) ...[
+                    const SizedBox(height: 10),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        if (econ != null)
+                          ShadBadge.destructive(
+                            child: Text(
+                              'Economia: ${fmt.format(econ)}',
+                              style: AppTheme.mono(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.isDark(context) ? AppColors.discountLight : AppColors.discount,
+                              ),
+                            ),
+                          )
+                        else
+                          const SizedBox.shrink(),
+                        if (hasEncerramento)
+                          Row(
+                            children: [
+                              Icon(Icons.event_available, size: 13, color: AppColors.warning),
+                              const SizedBox(width: 4),
+                              Text(
+                                imovel.dataEncerramento!,
+                                style: AppTheme.mono(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.warning),
+                              ),
+                            ],
+                          ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _placeholder(BuildContext context) {
+    return Container(
+      height: 165,
+      width: double.infinity,
+      color: AppColors.elevatedOf(context),
+      child: Center(
+        child: Icon(Icons.home_work_outlined, size: 42, color: AppColors.textDimOf(context)),
       ),
     );
   }

@@ -1,13 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import '../constants/app_theme.dart';
 import '../constants/colors.dart';
 import '../constants/states.dart';
+import '../constants/theme_controller.dart';
 import '../database/db_helper.dart';
+import '../models/fonte_dados.dart';
 import '../models/imovel.dart';
+import '../services/scraper_service.dart';
 import '../widgets/property_card.dart';
-import '../widgets/property_table.dart';
-import '../widgets/property_list.dart';
 import '../widgets/property_detail_modal.dart';
+import '../widgets/property_list.dart';
+import '../widgets/property_table.dart';
 import '../widgets/shad_components.dart';
 
 class CatalogScreen extends StatefulWidget {
@@ -21,35 +25,26 @@ class _CatalogScreenState extends State<CatalogScreen> {
   List<Imovel> imoveis = [];
   Set<String> favoritosHashes = {};
   List<String> cidadesDisponiveis = [];
+  Map<String, int> cidadesQty = {};
   List<String> cidadesSelecionadas = [];
+  List<FonteDados> fontesDb = [];
+
   bool loading = true;
+  bool loadingMore = false;
+  bool modoOnline = false;
   bool apenasSalvos = false;
-  String viewMode = 'grid';
+  String viewMode = 'grid'; // 'grid', 'table', 'list'
   String uf = 'MA';
   String tipo = 'todos';
   String fonte = 'todas';
   String? dataFinal;
   String ordem = 'desconto_desc';
+  int paginaAtual = 1;
+  int totalPaginas = 1;
+  String? onlineStatusMsg;
+
   final searchController = TextEditingController();
 
-  // Mapeamento de Fontes oficiais
-  static const Map<String, String> fontesMap = {
-    'todas': 'Todas as Fontes',
-    'caixa': 'Caixa Econômica Federal',
-    'leilaoimovel': 'Leilão Imóvel',
-    'bancodobrasil': 'Banco do Brasil',
-    'zukerman': 'Portal Zuk (Zukerman)',
-    'santander': 'Banco Santander',
-    'bradesco': 'Banco Bradesco',
-    'itau': 'Banco Itaú',
-    'bancointer': 'Banco Inter',
-    'sicredi': 'Sicredi',
-    'smartleiloescaixa': 'Smart Leilões Caixa',
-    'megaleiloes': 'Mega Leilões',
-    'sodresantoro': 'Sodré Santoro',
-  };
-
-  // Mapeamento de Tipos de Imóveis oficiais
   static const Map<String, String> tiposMap = {
     'todos': 'Todos os Tipos',
     'apartamento': 'Apartamento',
@@ -60,26 +55,113 @@ class _CatalogScreenState extends State<CatalogScreen> {
     'galpao': 'Galpão',
   };
 
-  // Mapeamento de Ordenações oficiais
   static const Map<String, String> ordenacoesMap = {
     'desconto_desc': 'Maior Desconto %',
     'desconto_asc': 'Menor Desconto %',
-    'valor_asc': 'Menor Preço de Leilão',
-    'valor_desc': 'Maior Preço de Leilão',
-    'avaliacao_desc': 'Maior Valor de Avaliação',
-    'encerramento_asc': 'Encerramento Mais Próximo',
+    'valor_asc': 'Menor Preço',
+    'valor_desc': 'Maior Preço',
+    'avaliacao_desc': 'Maior Avaliação',
+    'encerramento_asc': 'Encerramento Próximo',
     'recentes': 'Mais Recentes',
   };
 
   @override
   void initState() {
     super.initState();
-    loadProperties();
+    _initLoad();
   }
 
-  Future loadProperties() async {
-    setState(() => loading = true);
+  Future<void> _initLoad() async {
+    final ft = await DBHelper.instance.getFontes();
+    if (mounted) setState(() => fontesDb = ft);
+    await loadProperties(resetPage: true);
+    _loadCidadesForUf(uf);
+  }
+
+  Future<void> _loadCidadesForUf(String targetUf) async {
+    final dbCidades = await DBHelper.instance.getCidadesByUf(targetUf);
+    final merged = <String>{...dbCidades};
+    final qtyMap = <String, int>{};
+
+    try {
+      final onlineCidades = await ScraperService.getMunicipiosOnline(targetUf);
+      for (final c in onlineCidades) {
+        final nome = (c['nome'] ?? '').toString();
+        if (nome.isNotEmpty) {
+          merged.add(nome);
+          qtyMap[nome] = (c['qty'] as int?) ?? 0;
+        }
+      }
+    } catch (_) {}
+
+    final sorted = merged.toList()..sort();
+    if (mounted) {
+      setState(() {
+        cidadesDisponiveis = sorted;
+        cidadesQty = qtyMap;
+      });
+    }
+  }
+
+  Future<void> loadProperties({bool resetPage = true}) async {
+    if (resetPage) paginaAtual = 1;
+    setState(() {
+      if (resetPage) {
+        loading = true;
+      } else {
+        loadingMore = true;
+      }
+      onlineStatusMsg = null;
+    });
+
     final favs = await DBHelper.instance.getFavoritosHashes();
+
+    if (modoOnline) {
+      final targetFonte = fonte == 'todas' ? 'leilaoimovel' : fonte;
+      final res = await ScraperService.scrapeOnline(
+        fonteSlug: targetFonte,
+        uf: uf,
+        municipio: cidadesSelecionadas.isNotEmpty ? cidadesSelecionadas.join(',') : null,
+        tipo: tipo != 'todos' ? tipo : null,
+        pagina: paginaAtual,
+        termoBusca: searchController.text.trim().isNotEmpty ? searchController.text.trim() : null,
+        dataFinal: dataFinal,
+      );
+
+      if (res.success && res.data.isNotEmpty) {
+        for (final im in res.data) {
+          await DBHelper.instance.upsertImovel(im);
+        }
+      }
+
+      var list = List<Imovel>.from(res.data);
+      if (apenasSalvos) {
+        list = list.where((i) => favs.contains(i.hashImovel)).toList();
+      }
+      _sortInMemory(list);
+
+      if (mounted) {
+        setState(() {
+          if (resetPage) {
+            imoveis = list;
+          } else {
+            imoveis = [...imoveis, ...list];
+          }
+          favoritosHashes = favs;
+          totalPaginas = res.totalPaginas;
+          loading = false;
+          loadingMore = false;
+          if (!res.success) {
+            onlineStatusMsg = res.error ?? 'Falha ao consultar em tempo real.';
+          } else if (list.isEmpty) {
+            onlineStatusMsg = 'Nenhum imóvel encontrado online para os filtros atuais.';
+          }
+        });
+      }
+      return;
+    }
+
+    // Modo Offline (SQLite Local)
     final list = await DBHelper.instance.getImoveis(
       uf: uf,
       municipios: cidadesSelecionadas.isNotEmpty ? cidadesSelecionadas : null,
@@ -89,18 +171,45 @@ class _CatalogScreenState extends State<CatalogScreen> {
       busca: searchController.text,
       apenasFavoritos: apenasSalvos,
       ordem: ordem,
+      limit: 60,
+      offset: (paginaAtual - 1) * 60,
     );
-    final cidades = await DBHelper.instance.getCidadesByUf(uf);
 
-    setState(() {
-      imoveis = list;
-      favoritosHashes = favs;
-      cidadesDisponiveis = cidades;
-      loading = false;
+    if (mounted) {
+      setState(() {
+        if (resetPage) {
+          imoveis = list;
+        } else {
+          imoveis = [...imoveis, ...list];
+        }
+        favoritosHashes = favs;
+        totalPaginas = list.length >= 60 ? paginaAtual + 1 : paginaAtual;
+        loading = false;
+        loadingMore = false;
+      });
+    }
+  }
+
+  void _sortInMemory(List<Imovel> list) {
+    list.sort((a, b) {
+      switch (ordem) {
+        case 'desconto_asc':
+          return (a.desconto ?? 0).compareTo(b.desconto ?? 0);
+        case 'valor_asc':
+          return (a.valorLeilao ?? 999999999).compareTo(b.valorLeilao ?? 999999999);
+        case 'valor_desc':
+          return (b.valorLeilao ?? 0).compareTo(a.valorLeilao ?? 0);
+        case 'avaliacao_desc':
+          return (b.valorAvaliacao ?? 0).compareTo(a.valorAvaliacao ?? 0);
+        case 'encerramento_asc':
+          return (a.dataEncerramento ?? '9999').compareTo(b.dataEncerramento ?? '9999');
+        default:
+          return (b.desconto ?? 0).compareTo(a.desconto ?? 0);
+      }
     });
   }
 
-  Future toggleFavorite(String hash) async {
+  Future<void> toggleFavorite(String hash) async {
     final res = await DBHelper.instance.toggleFavorito(hash);
     setState(() {
       if (res) {
@@ -117,7 +226,7 @@ class _CatalogScreenState extends State<CatalogScreen> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => PropertyDetailModal(imovel: imovel),
-    ).then((_) => loadProperties());
+    ).then((_) => loadProperties(resetPage: true));
   }
 
   void clearAllFilters() {
@@ -130,17 +239,25 @@ class _CatalogScreenState extends State<CatalogScreen> {
       apenasSalvos = false;
       ordem = 'desconto_desc';
     });
-    loadProperties();
+    loadProperties(resetPage: true);
+  }
+
+  String _fonteDisplayName(String slug) {
+    if (slug == 'todas') return 'Todas as Fontes';
+    for (final f in fontesDb) {
+      if (f.slug == slug) return f.nome;
+    }
+    return slug.toUpperCase();
   }
 
   // =========================================================================
-  // MODAL 1: SELEÇÃO DE ESTADO (UF)
+  // PICKERS & MODALS
   // =========================================================================
   void openUfPicker() {
     showModalBottomSheet(
       context: context,
-      backgroundColor: AppColors.canvas,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
+      backgroundColor: AppColors.canvasOf(context),
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
       builder: (ctx) => Column(
         children: [
           Padding(
@@ -148,27 +265,31 @@ class _CatalogScreenState extends State<CatalogScreen> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text('Selecione o Estado (UF)', style: TextStyle(color: AppColors.textMain, fontSize: 15, fontWeight: FontWeight.bold)),
-                IconButton(icon: const Icon(Icons.close, color: AppColors.textDim, size: 20), onPressed: () => Navigator.pop(ctx)),
+                Text('Selecionar Estado (UF)', style: TextStyle(color: AppColors.textMainOf(ctx), fontSize: 16, fontWeight: FontWeight.w700)),
+                IconButton(onPressed: () => Navigator.pop(ctx), icon: const Icon(Icons.close)),
               ],
             ),
           ),
-          const Divider(height: 1, color: AppColors.border),
+          const Divider(height: 1),
           Expanded(
             child: ListView(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              children: kEstadosBrasil.map((e) => ListTile(
-                title: Text(e.sigla + ' — ' + e.nome, style: TextStyle(color: uf == e.sigla ? AppColors.brandLight : AppColors.textMain, fontWeight: uf == e.sigla ? FontWeight.bold : FontWeight.normal)),
-                trailing: uf == e.sigla ? const Icon(Icons.check, color: AppColors.brandLight, size: 18) : null,
-                onTap: () {
-                  setState(() {
-                    uf = e.sigla;
-                    cidadesSelecionadas.clear();
-                  });
-                  Navigator.pop(ctx);
-                  loadProperties();
-                },
-              )).toList(),
+              children: BrazilStates.states.entries.map((e) {
+                final selected = e.key == uf;
+                return ListTile(
+                  leading: ShadBadge(child: Text(e.key)),
+                  title: Text(e.value, style: TextStyle(color: AppColors.textMainOf(ctx), fontWeight: selected ? FontWeight.w700 : FontWeight.w500)),
+                  trailing: selected ? const Icon(Icons.check_circle, color: AppColors.brand) : null,
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    setState(() {
+                      uf = e.key;
+                      cidadesSelecionadas.clear();
+                    });
+                    loadProperties(resetPage: true);
+                    _loadCidadesForUf(e.key);
+                  },
+                );
+              }).toList(),
             ),
           ),
         ],
@@ -176,719 +297,607 @@ class _CatalogScreenState extends State<CatalogScreen> {
     );
   }
 
-  // =========================================================================
-  // MODAL 2: SELEÇÃO DE MUNICÍPIOS (MULTI-SELECT COM PESQUISA IGUAL AO INDEX.HTML)
-  // =========================================================================
-  void openMunicipiosModal() {
-    final searchMunCtrl = TextEditingController();
+  void openMunicipiosPicker() {
+    final searchCityCtrl = TextEditingController();
     List<String> tempSelected = List.from(cidadesSelecionadas);
 
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: AppColors.canvas,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (context, setModalState) {
-            final filterText = searchMunCtrl.text.trim().toLowerCase();
-            final filteredCidades = cidadesDisponiveis.where((c) => c.toLowerCase().contains(filterText)).toList();
+      backgroundColor: AppColors.canvasOf(context),
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final query = searchCityCtrl.text.trim().toLowerCase();
+          final filtered = cidadesDisponiveis.where((c) => c.toLowerCase().contains(query)).toList();
 
-            return Container(
-              height: MediaQuery.of(context).size.height * 0.75,
-              padding: EdgeInsets.only(
-                top: 16,
-                left: 16,
-                right: 16,
-                bottom: MediaQuery.of(context).viewInsets.bottom + 16,
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text('Filtrar por Municípios', style: TextStyle(color: AppColors.textMain, fontSize: 16, fontWeight: FontWeight.bold)),
-                          Text(uf + ' • ' + tempSelected.length.toString() + ' selecionados de ' + cidadesDisponiveis.length.toString() + ' disponíveis', style: const TextStyle(color: AppColors.textDim, fontSize: 11)),
-                        ],
-                      ),
-                      IconButton(icon: const Icon(Icons.close, color: AppColors.textDim, size: 20), onPressed: () => Navigator.pop(ctx)),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-
-                  // Ações Rápidas: Marcar Visíveis / Limpar
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      TextButton(
-                        onPressed: () {
-                          setModalState(() {
-                            for (var c in filteredCidades) {
-                              if (!tempSelected.contains(c)) tempSelected.add(c);
-                            }
-                          });
-                        },
-                        child: const Text('Marcar Visíveis', style: TextStyle(color: AppColors.brandLight, fontSize: 12, fontWeight: FontWeight.bold)),
-                      ),
-                      TextButton(
-                        onPressed: () {
-                          setModalState(() {
-                            tempSelected.clear();
-                          });
-                        },
-                        child: const Text('Limpar Seleção', style: TextStyle(color: AppColors.discountLight, fontSize: 12)),
-                      ),
-                    ],
-                  ),
-
-                  // Campo de Pesquisa de Município
-                  Container(
-                    decoration: BoxDecoration(
-                      color: AppColors.surface,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: AppColors.border),
+          return Container(
+            height: MediaQuery.of(context).size.height * 0.78,
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('Municípios em $uf (${cidadesDisponiveis.length})', style: TextStyle(color: AppColors.textMainOf(ctx), fontSize: 16, fontWeight: FontWeight.w700)),
+                    TextButton(
+                      onPressed: () => setModalState(() => tempSelected.clear()),
+                      child: const Text('Limpar', style: TextStyle(color: AppColors.discount)),
                     ),
-                    child: TextField(
-                      controller: searchMunCtrl,
-                      style: const TextStyle(color: AppColors.textMain, fontSize: 13),
-                      decoration: InputDecoration(
-                        hintText: 'Digite para filtrar cidade...',
-                        hintStyle: const TextStyle(color: AppColors.textDim, fontSize: 13),
-                        prefixIcon: const Icon(Icons.search, color: AppColors.textDim, size: 18),
-                        suffixIcon: searchMunCtrl.text.isNotEmpty
-                            ? IconButton(
-                                icon: const Icon(Icons.clear, size: 16, color: AppColors.textDim),
-                                onPressed: () {
-                                  searchMunCtrl.clear();
-                                  setModalState(() {});
-                                },
-                              )
-                            : null,
-                        border: InputBorder.none,
-                        contentPadding: const EdgeInsets.symmetric(vertical: 10),
-                      ),
-                      onChanged: (_) => setModalState(() {}),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-
-                  // Chips Selecionados
-                  if (tempSelected.isNotEmpty) ...[
-                    Container(
-                      constraints: const BoxConstraints(maxHeight: 70),
-                      child: SingleChildScrollView(
-                        child: Wrap(
-                          spacing: 6,
-                          runSpacing: 4,
-                          children: tempSelected.map((c) => ShadBadge.secondary(
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(c),
-                                const SizedBox(width: 4),
-                                InkWell(
-                                  onTap: () => setModalState(() => tempSelected.remove(c)),
-                                  child: const Icon(Icons.close, size: 12, color: AppColors.textDim),
-                                ),
-                              ],
-                            ),
-                          )).toList(),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
                   ],
-
-                  const Divider(height: 1, color: AppColors.border),
-
-                  // Lista de Checkboxes de Cidades
-                  Expanded(
-                    child: filteredCidades.isEmpty
-                        ? const Center(child: Text('Nenhum município encontrado com esse nome.', style: TextStyle(color: AppColors.textDim, fontSize: 12)))
-                        : ListView.builder(
-                            itemCount: filteredCidades.length,
-                            itemBuilder: (context, i) {
-                              final cid = filteredCidades[i];
-                              final isChecked = tempSelected.contains(cid);
-                              return CheckboxListTile(
-                                value: isChecked,
-                                activeColor: AppColors.brand,
-                                title: Text(cid, style: TextStyle(color: isChecked ? AppColors.brandLight : AppColors.textMain, fontSize: 13, fontWeight: isChecked ? FontWeight.bold : FontWeight.normal)),
-                                controlAffinity: ListTileControlAffinity.leading,
-                                contentPadding: EdgeInsets.zero,
-                                dense: true,
-                                onChanged: (val) {
-                                  setModalState(() {
-                                    if (val == true) {
-                                      tempSelected.add(cid);
-                                    } else {
-                                      tempSelected.remove(cid);
-                                    }
-                                  });
-                                },
-                              );
-                            },
-                          ),
-                  ),
-
-                  const SizedBox(height: 8),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton(
-                      style: ElevatedButton.styleFrom(backgroundColor: AppColors.brand, padding: const EdgeInsets.symmetric(vertical: 12)),
-                      onPressed: () {
-                        setState(() {
-                          cidadesSelecionadas = tempSelected;
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: searchCityCtrl,
+                  autofocus: true,
+                  onChanged: (_) => setModalState(() {}),
+                  onSubmitted: (_) {
+                    if (filtered.isNotEmpty) {
+                      final first = filtered.first;
+                      if (!tempSelected.contains(first)) {
+                        setModalState(() {
+                          tempSelected.add(first);
+                          searchCityCtrl.clear();
                         });
-                        Navigator.pop(ctx);
-                        loadProperties();
-                      },
-                      child: Text('Aplicar Cidades (' + tempSelected.length.toString() + ')', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                    ),
+                      }
+                    }
+                  },
+                  decoration: InputDecoration(
+                    hintText: 'Filtrar município (Enter seleciona o 1º)...',
+                    prefixIcon: const Icon(Icons.search, size: 18),
+                    filled: true,
+                    fillColor: AppColors.surfaceOf(ctx),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: AppColors.borderOf(ctx))),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  ),
+                ),
+                if (tempSelected.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: tempSelected
+                        .map((c) => Chip(
+                              label: Text(c, style: const TextStyle(fontSize: 11.5)),
+                              onDeleted: () => setModalState(() => tempSelected.remove(c)),
+                              deleteIconColor: AppColors.discount,
+                            ))
+                        .toList(),
                   ),
                 ],
-              ),
-            );
-          },
-        );
-      },
-    );
-  }
-
-  // =========================================================================
-  // MODAL 3: SELEÇÃO DE TIPO DE IMÓVEL
-  // =========================================================================
-  void openTipoPicker() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: AppColors.canvas,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
-      builder: (ctx) => Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Padding(
-            padding: EdgeInsets.all(16),
-            child: Text('Tipo de Imóvel', style: TextStyle(color: AppColors.textMain, fontSize: 15, fontWeight: FontWeight.bold)),
-          ),
-          const Divider(height: 1, color: AppColors.border),
-          ...tiposMap.entries.map((e) => ListTile(
-            title: Text(e.value, style: TextStyle(color: tipo == e.key ? AppColors.brandLight : AppColors.textMain, fontWeight: tipo == e.key ? FontWeight.bold : FontWeight.normal)),
-            trailing: tipo == e.key ? const Icon(Icons.check, color: AppColors.brandLight, size: 18) : null,
-            onTap: () {
-              setState(() => tipo = e.key);
-              Navigator.pop(ctx);
-              loadProperties();
-            },
-          )),
-          const SizedBox(height: 16),
-        ],
+                const SizedBox(height: 8),
+                Expanded(
+                  child: filtered.isEmpty
+                      ? Center(child: Text('Nenhum município encontrado.', style: TextStyle(color: AppColors.textDimOf(ctx))))
+                      : ListView.builder(
+                          itemCount: filtered.length,
+                          itemBuilder: (_, i) {
+                            final city = filtered[i];
+                            final checked = tempSelected.contains(city);
+                            final qty = cidadesQty[city];
+                            return CheckboxListTile(
+                              value: checked,
+                              activeColor: AppColors.brand,
+                              title: Text(city, style: TextStyle(color: AppColors.textMainOf(ctx), fontSize: 14)),
+                              subtitle: qty != null && qty > 0 ? Text('$qty imóveis disponíveis', style: TextStyle(color: AppColors.textDimOf(ctx), fontSize: 11)) : null,
+                              onChanged: (v) {
+                                setModalState(() {
+                                  if (v == true) {
+                                    tempSelected.add(city);
+                                  } else {
+                                    tempSelected.remove(city);
+                                  }
+                                });
+                              },
+                            );
+                          },
+                        ),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: ShadButton(
+                    height: 44,
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      setState(() => cidadesSelecionadas = tempSelected);
+                      loadProperties(resetPage: true);
+                    },
+                    child: Text('Aplicar (${tempSelected.length} selecionados)', style: const TextStyle(fontWeight: FontWeight.w700)),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }
 
-  // =========================================================================
-  // MODAL 4: SELEÇÃO DE FONTE DE DADOS (PORTAIS MULTI-SITE)
-  // =========================================================================
-  void openFontePicker() {
+  void openSimplePicker({
+    required String title,
+    required Map<String, String> items,
+    required String current,
+    required Function(String) onSelect,
+  }) {
     showModalBottomSheet(
       context: context,
-      backgroundColor: AppColors.canvas,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
+      backgroundColor: AppColors.canvasOf(context),
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
       builder: (ctx) => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Padding(
-            padding: EdgeInsets.all(16),
-            child: Text('Fonte de Dados / Portal', style: TextStyle(color: AppColors.textMain, fontSize: 15, fontWeight: FontWeight.bold)),
-          ),
-          const Divider(height: 1, color: AppColors.border),
-          Expanded(
-            child: ListView(
-              children: fontesMap.entries.map((e) => ListTile(
-                title: Text(e.value, style: TextStyle(color: fonte == e.key ? AppColors.brandLight : AppColors.textMain, fontWeight: fonte == e.key ? FontWeight.bold : FontWeight.normal)),
-                trailing: fonte == e.key ? const Icon(Icons.check, color: AppColors.brandLight, size: 18) : null,
-                onTap: () {
-                  setState(() => fonte = e.key);
-                  Navigator.pop(ctx);
-                  loadProperties();
-                },
-              )).toList(),
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(title, style: TextStyle(color: AppColors.textMainOf(ctx), fontSize: 16, fontWeight: FontWeight.w700)),
+                IconButton(onPressed: () => Navigator.pop(ctx), icon: const Icon(Icons.close)),
+              ],
             ),
           ),
-          const SizedBox(height: 16),
+          const Divider(height: 1),
+          Flexible(
+            child: ListView(
+              shrinkWrap: true,
+              children: items.entries.map((e) {
+                final sel = e.key == current;
+                return ListTile(
+                  title: Text(e.value, style: TextStyle(color: AppColors.textMainOf(ctx), fontWeight: sel ? FontWeight.w700 : FontWeight.w500)),
+                  trailing: sel ? const Icon(Icons.check_circle, color: AppColors.brand) : null,
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    onSelect(e.key);
+                  },
+                );
+              }).toList(),
+            ),
+          ),
         ],
       ),
     );
   }
 
-  // =========================================================================
-  // MODAL 5: SELEÇÃO DE DATA FINAL (ATÉ)
-  // =========================================================================
-  Future openDatePicker() async {
+  Future<void> openDatePicker() async {
     final picked = await showDatePicker(
       context: context,
       initialDate: DateTime.now().add(const Duration(days: 30)),
-      firstDate: DateTime.now().subtract(const Duration(days: 365)),
-      lastDate: DateTime.now().add(const Duration(days: 365 * 3)),
-      builder: (context, child) {
-        return Theme(
-          data: ThemeData.dark().copyWith(
-            colorScheme: const ColorScheme.dark(
-              primary: AppColors.brand,
-              surface: AppColors.surface,
-            ),
-          ),
-          child: child!,
-        );
-      },
+      firstDate: DateTime.now().subtract(const Duration(days: 30)),
+      lastDate: DateTime.now().add(const Duration(days: 365 * 2)),
     );
-
     if (picked != null) {
-      final df = DateFormat('dd/MM/yyyy').format(picked);
-      setState(() => dataFinal = df);
-      loadProperties();
+      setState(() => dataFinal = DateFormat('dd/MM/yyyy').format(picked));
+      loadProperties(resetPage: true);
     }
-  }
-
-  // =========================================================================
-  // MODAL 6: ORDENAÇÃO COMPLETA (IGUAL AO INDEX.HTML)
-  // =========================================================================
-  void openSortPicker() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: AppColors.canvas,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
-      builder: (ctx) => Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Padding(padding: EdgeInsets.all(16), child: Text('Ordenar Imóveis', style: TextStyle(color: AppColors.textMain, fontSize: 15, fontWeight: FontWeight.bold))),
-          const Divider(height: 1, color: AppColors.border),
-          ...ordenacoesMap.entries.map((e) => ListTile(
-            title: Text(e.value, style: TextStyle(color: ordem == e.key ? AppColors.brandLight : AppColors.textMain, fontWeight: ordem == e.key ? FontWeight.bold : FontWeight.normal)),
-            trailing: ordem == e.key ? const Icon(Icons.check, color: AppColors.brandLight, size: 18) : null,
-            onTap: () {
-              setState(() => ordem = e.key);
-              Navigator.pop(ctx);
-              loadProperties();
-            },
-          )),
-          const SizedBox(height: 16),
-        ],
-      ),
-    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final hasActiveFilters = searchController.text.isNotEmpty ||
-        cidadesSelecionadas.isNotEmpty ||
+    final isDark = AppColors.isDark(context);
+    final fontesOptions = <String, String>{'todas': 'Todas as Fontes'};
+    for (final f in fontesDb) {
+      fontesOptions[f.slug] = f.nome;
+    }
+
+    final hasActiveFilters = cidadesSelecionadas.isNotEmpty ||
         tipo != 'todos' ||
         fonte != 'todas' ||
         dataFinal != null ||
-        apenasSalvos;
+        apenasSalvos ||
+        searchController.text.isNotEmpty;
 
     return Scaffold(
-      backgroundColor: AppColors.canvas,
       appBar: AppBar(
-        backgroundColor: AppColors.canvas,
-        titleSpacing: 16,
         title: Row(
           children: [
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              width: 30,
+              height: 30,
               decoration: BoxDecoration(
-                gradient: const LinearGradient(colors: [AppColors.brand, AppColors.brandLight]),
-                borderRadius: BorderRadius.circular(6),
+                color: AppColors.brand,
+                borderRadius: BorderRadius.circular(8),
               ),
-              child: const Text('i', style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w900, fontFamily: 'JetBrains Mono')),
+              child: const Center(
+                child: Text('i', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w900)),
+              ),
             ),
             const SizedBox(width: 10),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('Geo Busca Imóveis', style: TextStyle(color: AppColors.textMain, fontSize: 15, fontWeight: FontWeight.bold)),
-                Text(imoveis.length.toString() + ' imóveis listados no catálogo', style: const TextStyle(color: AppColors.textDim, fontSize: 11)),
-              ],
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Geo Busca Imóveis', style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800)),
+                  Text('Portal de Oportunidades', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w500, color: AppColors.textDim)),
+                ],
+              ),
             ),
           ],
         ),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh, color: AppColors.textDim, size: 20),
-            tooltip: 'Atualizar',
-            onPressed: loadProperties,
-          ),
-          const SizedBox(width: 8),
-        ],
-      ),
-      body: Column(
-        children: [
-          // 1. Campo de Pesquisa + Alternador de Visualização
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: AppColors.surface,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: AppColors.border, width: 0.9),
-                    ),
-                    child: TextField(
-                      controller: searchController,
-                      style: const TextStyle(color: AppColors.textMain, fontSize: 13),
-                      decoration: InputDecoration(
-                        hintText: 'Filtrar por endereço, leiloeiro, cidade...',
-                        hintStyle: const TextStyle(color: AppColors.textDim, fontSize: 12),
-                        prefixIcon: const Icon(Icons.search, color: AppColors.textDim, size: 18),
-                        suffixIcon: searchController.text.isNotEmpty
-                            ? IconButton(
-                                icon: const Icon(Icons.clear, size: 16, color: AppColors.textDim),
-                                onPressed: () {
-                                  searchController.clear();
-                                  loadProperties();
-                                },
-                              )
-                            : null,
-                        border: InputBorder.none,
-                        contentPadding: const EdgeInsets.symmetric(vertical: 10),
-                      ),
-                      onSubmitted: (_) => loadProperties(),
+          // Toggle Online / Offline
+          GestureDetector(
+            onTap: () {
+              setState(() => modoOnline = !modoOnline);
+              loadProperties(resetPage: true);
+            },
+            child: Container(
+              margin: const EdgeInsets.symmetric(vertical: 11),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: modoOnline ? AppColors.success.withOpacity(0.15) : AppColors.elevatedOf(context),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: modoOnline ? AppColors.success : AppColors.borderSubtleOf(context)),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    modoOnline ? Icons.wifi_tethering : Icons.storage_rounded,
+                    size: 14,
+                    color: modoOnline ? (isDark ? AppColors.successLight : AppColors.success) : AppColors.textMutedOf(context),
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    modoOnline ? 'ONLINE' : 'LOCAL',
+                    style: AppTheme.mono(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
+                      color: modoOnline ? (isDark ? AppColors.successLight : AppColors.success) : AppColors.textMutedOf(context),
                     ),
                   ),
+                ],
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Alternar Tema',
+            onPressed: () => ThemeController.toggle(),
+            icon: Icon(isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined, size: 20),
+          ),
+        ],
+      ),
+      body: RefreshIndicator(
+        onRefresh: () => loadProperties(resetPage: true),
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(14, 8, 14, 24),
+          children: [
+            // Barra de Busca Geral
+            TextField(
+              controller: searchController,
+              onSubmitted: (_) => loadProperties(resetPage: true),
+              decoration: InputDecoration(
+                hintText: 'Buscar endereço, bairro, matrícula, leiloeiro...',
+                prefixIcon: const Icon(Icons.search, size: 19),
+                suffixIcon: searchController.text.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.close, size: 18),
+                        onPressed: () {
+                          searchController.clear();
+                          loadProperties(resetPage: true);
+                        },
+                      )
+                    : IconButton(
+                        icon: const Icon(Icons.arrow_forward, size: 18),
+                        onPressed: () => loadProperties(resetPage: true),
+                      ),
+                filled: true,
+                fillColor: AppColors.surfaceOf(context),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: AppColors.borderOf(context))),
+                enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: AppColors.borderOf(context))),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+              ),
+            ),
+
+            const SizedBox(height: 10),
+            // Linha de Filtros Rápidos
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  _filterPill(
+                    label: 'UF: $uf',
+                    icon: Icons.map_outlined,
+                    active: true,
+                    onTap: openUfPicker,
+                  ),
+                  const SizedBox(width: 7),
+                  _filterPill(
+                    label: cidadesSelecionadas.isEmpty ? 'Municípios' : 'Cidades (${cidadesSelecionadas.length})',
+                    icon: Icons.location_city_outlined,
+                    active: cidadesSelecionadas.isNotEmpty,
+                    onTap: openMunicipiosPicker,
+                  ),
+                  const SizedBox(width: 7),
+                  _filterPill(
+                    label: _fonteDisplayName(fonte),
+                    icon: Icons.public_outlined,
+                    active: fonte != 'todas',
+                    onTap: () => openSimplePicker(
+                      title: 'Fonte de Dados',
+                      items: fontesOptions,
+                      current: fonte,
+                      onSelect: (val) {
+                        setState(() => fonte = val);
+                        loadProperties(resetPage: true);
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 7),
+                  _filterPill(
+                    label: tiposMap[tipo] ?? 'Tipo',
+                    icon: Icons.apartment_outlined,
+                    active: tipo != 'todos',
+                    onTap: () => openSimplePicker(
+                      title: 'Tipo de Imóvel',
+                      items: tiposMap,
+                      current: tipo,
+                      onSelect: (val) {
+                        setState(() => tipo = val);
+                        loadProperties(resetPage: true);
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 7),
+                  _filterPill(
+                    label: dataFinal != null ? 'Até $dataFinal' : 'Encerramento',
+                    icon: Icons.event_outlined,
+                    active: dataFinal != null,
+                    onTap: openDatePicker,
+                  ),
+                  const SizedBox(width: 7),
+                  _filterPill(
+                    label: 'Favoritos (${favoritosHashes.length})',
+                    icon: Icons.favorite_border,
+                    active: apenasSalvos,
+                    onTap: () {
+                      setState(() => apenasSalvos = !apenasSalvos);
+                      loadProperties(resetPage: true);
+                    },
+                  ),
+                ],
+              ),
+            ),
+
+            if (hasActiveFilters) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  ...cidadesSelecionadas.map((c) => _activeChip(c, () {
+                        setState(() => cidadesSelecionadas.remove(c));
+                        loadProperties(resetPage: true);
+                      })),
+                  if (tipo != 'todos')
+                    _activeChip(tiposMap[tipo]!, () {
+                      setState(() => tipo = 'todos');
+                      loadProperties(resetPage: true);
+                    }),
+                  if (fonte != 'todas')
+                    _activeChip(_fonteDisplayName(fonte), () {
+                      setState(() => fonte = 'todas');
+                      loadProperties(resetPage: true);
+                    }),
+                  if (dataFinal != null)
+                    _activeChip('Até $dataFinal', () {
+                      setState(() => dataFinal = null);
+                      loadProperties(resetPage: true);
+                    }),
+                  TextButton.icon(
+                    onPressed: clearAllFilters,
+                    icon: const Icon(Icons.filter_alt_off, size: 14, color: AppColors.discount),
+                    label: const Text('Limpar Tudo', style: TextStyle(color: AppColors.discount, fontSize: 11.5)),
+                  ),
+                ],
+              ),
+            ],
+
+            const SizedBox(height: 10),
+            // Barra de Resultados + Ordenação + Modo de Visualização
+            Row(
+              children: [
+                Text(
+                  '${imoveis.length} imóveis',
+                  style: AppTheme.mono(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.textMutedOf(context)),
                 ),
-                const SizedBox(width: 8),
-                // Botões de Visualização (Grade / Tabela / Lista)
-                Container(
-                  decoration: BoxDecoration(
-                    color: AppColors.surface,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: AppColors.border, width: 0.9),
+                const Spacer(),
+                InkWell(
+                  onTap: () => openSimplePicker(
+                    title: 'Ordenar por',
+                    items: ordenacoesMap,
+                    current: ordem,
+                    onSelect: (val) {
+                      setState(() => ordem = val);
+                      loadProperties(resetPage: true);
+                    },
                   ),
                   child: Row(
                     children: [
-                      IconButton(
-                        icon: Icon(Icons.grid_view_rounded, size: 16, color: viewMode == 'grid' ? AppColors.brandLight : AppColors.textDim),
-                        tooltip: 'Grade',
-                        onPressed: () => setState(() => viewMode = 'grid'),
+                      const Icon(Icons.sort, size: 15, color: AppColors.brand),
+                      const SizedBox(width: 4),
+                      Text(ordenacoesMap[ordem] ?? 'Ordenar', style: const TextStyle(color: AppColors.brand, fontSize: 12, fontWeight: FontWeight.w700)),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                _viewSwitch(),
+              ],
+            ),
+
+            const SizedBox(height: 12),
+
+            if (loading)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 64),
+                child: Center(child: CircularProgressIndicator(color: AppColors.brand)),
+              )
+            else if (imoveis.isEmpty)
+              ShadCard(
+                padding: const EdgeInsets.all(28),
+                content: Center(
+                  child: Column(
+                    children: [
+                      Icon(Icons.search_off_rounded, size: 42, color: AppColors.textDimOf(context)),
+                      const SizedBox(height: 10),
+                      Text(
+                        onlineStatusMsg ?? 'Nenhum imóvel encontrado em $uf com esses filtros.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: AppColors.textMutedOf(context), fontSize: 13.5),
                       ),
-                      IconButton(
-                        icon: Icon(Icons.table_chart_rounded, size: 16, color: viewMode == 'table' ? AppColors.brandLight : AppColors.textDim),
-                        tooltip: 'Tabela',
-                        onPressed: () => setState(() => viewMode = 'table'),
-                      ),
-                      IconButton(
-                        icon: Icon(Icons.view_agenda_rounded, size: 16, color: viewMode == 'list' ? AppColors.brandLight : AppColors.textDim),
-                        tooltip: 'Lista',
-                        onPressed: () => setState(() => viewMode = 'list'),
+                      const SizedBox(height: 14),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          if (!modoOnline)
+                            ShadButton(
+                              onPressed: () {
+                                setState(() => modoOnline = true);
+                                loadProperties(resetPage: true);
+                              },
+                              icon: const Icon(Icons.wifi_tethering, size: 16),
+                              child: const Text('Buscar Online Agora'),
+                            ),
+                          ShadButton.outline(
+                            onPressed: clearAllFilters,
+                            child: const Text('Limpar Filtros'),
+                          ),
+                        ],
                       ),
                     ],
                   ),
                 ),
-              ],
-            ),
-          ),
-
-          // 2. Barra de Filtros Completa do index.html (Scroll Horizontal)
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-            child: Row(
-              children: [
-                // Filtro 1: UF
-                InkWell(
-                  onTap: openUfPicker,
-                  borderRadius: BorderRadius.circular(6),
-                  child: ShadBadge.outline(
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.map_outlined, size: 12, color: AppColors.brandLight),
-                        const SizedBox(width: 4),
-                        Text('UF: ' + uf, style: const TextStyle(color: AppColors.brandLight, fontWeight: FontWeight.bold)),
-                        const Icon(Icons.arrow_drop_down, size: 14, color: AppColors.brandLight),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 6),
-
-                // Filtro 2: Municípios (Multi-Select)
-                InkWell(
-                  onTap: openMunicipiosModal,
-                  borderRadius: BorderRadius.circular(6),
-                  child: ShadBadge(
-                    variant: cidadesSelecionadas.isNotEmpty ? ShadBadgeVariant.defaultVariant : ShadBadgeVariant.outline,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.location_city_outlined, size: 12),
-                        const SizedBox(width: 4),
-                        Text(cidadesSelecionadas.isEmpty
-                            ? 'Cidades (Todas)'
-                            : 'Cidades (' + cidadesSelecionadas.length.toString() + ')'),
-                        const Icon(Icons.arrow_drop_down, size: 14),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 6),
-
-                // Filtro 3: Tipo de Imóvel
-                InkWell(
-                  onTap: openTipoPicker,
-                  borderRadius: BorderRadius.circular(6),
-                  child: ShadBadge(
-                    variant: tipo != 'todos' ? ShadBadgeVariant.defaultVariant : ShadBadgeVariant.outline,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.home_outlined, size: 12),
-                        const SizedBox(width: 4),
-                        Text(tiposMap[tipo] ?? 'Tipo: Todos'),
-                        const Icon(Icons.arrow_drop_down, size: 14),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 6),
-
-                // Filtro 4: Fonte de Dados
-                InkWell(
-                  onTap: openFontePicker,
-                  borderRadius: BorderRadius.circular(6),
-                  child: ShadBadge(
-                    variant: fonte != 'todas' ? ShadBadgeVariant.defaultVariant : ShadBadgeVariant.outline,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.hub_outlined, size: 12),
-                        const SizedBox(width: 4),
-                        Text(fonte == 'todas' ? 'Fonte: Todas' : (fontesMap[fonte] ?? fonte).toUpperCase()),
-                        const Icon(Icons.arrow_drop_down, size: 14),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 6),
-
-                // Filtro 5: Data Final (Até)
-                InkWell(
-                  onTap: openDatePicker,
-                  borderRadius: BorderRadius.circular(6),
-                  child: ShadBadge(
-                    variant: dataFinal != null ? ShadBadgeVariant.warning : ShadBadgeVariant.outline,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.calendar_today_outlined, size: 12),
-                        const SizedBox(width: 4),
-                        Text(dataFinal != null ? 'Até: ' + dataFinal! : 'Data Final'),
-                        if (dataFinal != null) ...[
-                          const SizedBox(width: 4),
-                          InkWell(
-                            onTap: () {
-                              setState(() => dataFinal = null);
-                              loadProperties();
-                            },
-                            child: const Icon(Icons.close, size: 12),
-                          ),
-                        ] else
-                          const Icon(Icons.arrow_drop_down, size: 14),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 6),
-
-                // Filtro 6: Ordenação
-                InkWell(
-                  onTap: openSortPicker,
-                  borderRadius: BorderRadius.circular(6),
-                  child: ShadBadge.outline(
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.swap_vert, size: 12, color: AppColors.textDim),
-                        const SizedBox(width: 4),
-                        Text(ordenacoesMap[ordem] ?? 'Ordenar'),
-                        const Icon(Icons.arrow_drop_down, size: 14, color: AppColors.textDim),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 6),
-
-                // Filtro 7: Apenas Salvos
-                InkWell(
-                  onTap: () {
-                    setState(() => apenasSalvos = !apenasSalvos);
-                    loadProperties();
+              )
+            else ...[
+              if (viewMode == 'grid')
+                ListView.separated(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: imoveis.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 12),
+                  itemBuilder: (_, i) {
+                    final im = imoveis[i];
+                    return PropertyCard(
+                      imovel: im,
+                      isFavorito: favoritosHashes.contains(im.hashImovel),
+                      onTap: () => openDetail(im),
+                      onToggleFavorito: () => toggleFavorite(im.hashImovel),
+                    );
                   },
-                  borderRadius: BorderRadius.circular(6),
-                  child: ShadBadge(
-                    variant: apenasSalvos ? ShadBadgeVariant.destructive : ShadBadgeVariant.outline,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(apenasSalvos ? Icons.favorite : Icons.favorite_border, size: 12, color: apenasSalvos ? Colors.white : AppColors.discountLight),
-                        const SizedBox(width: 4),
-                        Text('SALVOS (' + favoritosHashes.length.toString() + ')'),
-                      ],
-                    ),
-                  ),
+                )
+              else if (viewMode == 'table')
+                PropertyTable(imoveis: imoveis, onTap: openDetail)
+              else
+                PropertyList(
+                  imoveis: imoveis,
+                  favoritosHashes: favoritosHashes,
+                  onTap: openDetail,
+                  onToggleFavorito: toggleFavorite,
                 ),
 
-                // Botão Limpar Tudo
-                if (hasActiveFilters) ...[
-                  const SizedBox(width: 6),
-                  InkWell(
-                    onTap: clearAllFilters,
-                    borderRadius: BorderRadius.circular(6),
-                    child: const ShadBadge.destructive(
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.clear_all, size: 12, color: AppColors.discountLight),
-                          SizedBox(width: 4),
-                          Text('Limpar'),
-                        ],
-                      ),
-                    ),
+              if (paginaAtual < totalPaginas || imoveis.length >= 60) ...[
+                const SizedBox(height: 16),
+                Center(
+                  child: ShadButton.outline(
+                    onPressed: loadingMore
+                        ? null
+                        : () {
+                            paginaAtual++;
+                            loadProperties(resetPage: false);
+                          },
+                    icon: loadingMore
+                        ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.expand_more, size: 18),
+                    child: Text(loadingMore ? 'Carregando...' : 'Carregar Mais (Página ${paginaAtual + 1})'),
                   ),
-                ],
+                ),
               ],
-            ),
-          ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 
-          // 3. Chips de Filtros Ativos (com remoção individual com um toque)
-          if (hasActiveFilters)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    if (searchController.text.isNotEmpty)
-                      _activeFilterChip('Busca: "' + searchController.text + '"', () {
-                        searchController.clear();
-                        loadProperties();
-                      }),
-                    if (cidadesSelecionadas.isNotEmpty)
-                      _activeFilterChip('Cidades: ' + cidadesSelecionadas.join(', '), () {
-                        setState(() => cidadesSelecionadas.clear());
-                        loadProperties();
-                      }),
-                    if (tipo != 'todos')
-                      _activeFilterChip('Tipo: ' + (tiposMap[tipo] ?? tipo), () {
-                        setState(() => tipo = 'todos');
-                        loadProperties();
-                      }),
-                    if (fonte != 'todas')
-                      _activeFilterChip('Fonte: ' + (fontesMap[fonte] ?? fonte), () {
-                        setState(() => fonte = 'todas');
-                        loadProperties();
-                      }),
-                    if (dataFinal != null)
-                      _activeFilterChip('Até: ' + dataFinal!, () {
-                        setState(() => dataFinal = null);
-                        loadProperties();
-                      }),
-                    if (apenasSalvos)
-                      _activeFilterChip('Apenas Favoritos', () {
-                        setState(() => apenasSalvos = false);
-                        loadProperties();
-                      }),
-                  ],
-                ),
+  Widget _filterPill({required String label, required IconData icon, required bool active, required VoidCallback onTap}) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        decoration: BoxDecoration(
+          color: active ? AppColors.brand.withOpacity(0.12) : AppColors.surfaceOf(context),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: active ? AppColors.brand.withOpacity(0.45) : AppColors.borderOf(context)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: active ? AppColors.brand : AppColors.textMutedOf(context)),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: TextStyle(
+                color: active ? AppColors.brand : AppColors.textMainOf(context),
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
               ),
             ),
+          ],
+        ),
+      ),
+    );
+  }
 
-          const Divider(height: 1, color: AppColors.border),
-
-          // 4. Exibição dos Imóveis (Grade / Tabela / Lista)
-          Expanded(
-            child: loading
-                ? const Center(child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.brandLight))
-                : imoveis.isEmpty
-                    ? Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(32),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.search_off_rounded, size: 56, color: AppColors.textDim.withOpacity(0.4)),
-                              const SizedBox(height: 12),
-                              const Text('Nenhum imóvel encontrado', style: TextStyle(color: AppColors.textMain, fontSize: 15, fontWeight: FontWeight.bold)),
-                              const SizedBox(height: 4),
-                              const Text('Tente ajustar os filtros ou execute uma rotina para atualizar a base local.', textAlign: TextAlign.center, style: TextStyle(color: AppColors.textDim, fontSize: 12)),
-                              if (hasActiveFilters) ...[
-                                const SizedBox(height: 14),
-                                ElevatedButton.icon(
-                                  style: ElevatedButton.styleFrom(backgroundColor: AppColors.surfaceElevated),
-                                  onPressed: clearAllFilters,
-                                  icon: const Icon(Icons.clear_all, size: 16, color: AppColors.brandLight),
-                                  label: const Text('Limpar Todos os Filtros', style: TextStyle(color: AppColors.brandLight, fontSize: 12)),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      )
-                    : viewMode == 'table'
-                        ? PropertyTable(
-                            imoveis: imoveis,
-                            onSelect: openDetail,
-                          )
-                        : viewMode == 'list'
-                            ? PropertyList(
-                                imoveis: imoveis,
-                                onSelect: openDetail,
-                              )
-                            : ListView.builder(
-                                padding: const EdgeInsets.all(16),
-                                itemCount: imoveis.length,
-                                itemBuilder: (ctx, i) {
-                                  final im = imoveis[i];
-                                  final fav = favoritosHashes.contains(im.hashImovel);
-                                  return PropertyCard(
-                                    imovel: im,
-                                    isFavorito: fav,
-                                    onTap: () => openDetail(im),
-                                    onToggleFavorito: () => toggleFavorite(im.hashImovel),
-                                  );
-                                },
-                              ),
-          ),
+  Widget _activeChip(String label, VoidCallback onRemove) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: AppColors.brand.withOpacity(0.12),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: AppColors.brand.withOpacity(0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(label, style: const TextStyle(color: AppColors.brand, fontSize: 11.5, fontWeight: FontWeight.w600)),
+          const SizedBox(width: 4),
+          GestureDetector(onTap: onRemove, child: const Icon(Icons.close, size: 13, color: AppColors.brand)),
         ],
       ),
     );
   }
 
-  Widget _activeFilterChip(String label, VoidCallback onRemove) {
+  Widget _viewSwitch() {
     return Container(
-      margin: const EdgeInsets.only(right: 6),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        color: AppColors.surfaceElevated,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: AppColors.borderSubtle),
+        color: AppColors.surfaceOf(context),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: AppColors.borderOf(context)),
       ),
       child: Row(
-        mainAxisSize: MainAxisSize.min,
         children: [
-          Text(label, style: const TextStyle(color: AppColors.textMain, fontSize: 11, fontWeight: FontWeight.w500)),
-          const SizedBox(width: 4),
-          InkWell(
-            onTap: onRemove,
-            child: const Icon(Icons.close, size: 12, color: AppColors.textDim),
-          ),
+          _viewBtn('grid', Icons.grid_view_rounded),
+          _viewBtn('table', Icons.table_rows_outlined),
+          _viewBtn('list', Icons.view_list_rounded),
         ],
+      ),
+    );
+  }
+
+  Widget _viewBtn(String mode, IconData icon) {
+    final active = viewMode == mode;
+    return InkWell(
+      onTap: () => setState(() => viewMode = mode),
+      borderRadius: BorderRadius.circular(7),
+      child: Container(
+        padding: const EdgeInsets.all(6),
+        decoration: BoxDecoration(
+          color: active ? AppColors.brand : Colors.transparent,
+          borderRadius: BorderRadius.circular(7),
+        ),
+        child: Icon(icon, size: 16, color: active ? Colors.white : AppColors.textDimOf(context)),
       ),
     );
   }

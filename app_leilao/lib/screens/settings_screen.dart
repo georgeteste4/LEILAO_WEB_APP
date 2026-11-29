@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
+import '../constants/app_theme.dart';
 import '../constants/colors.dart';
+import '../constants/theme_controller.dart';
 import '../database/db_helper.dart';
 import '../services/sync_service.dart';
 import '../services/update_service.dart';
+import '../widgets/shad_components.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -12,170 +15,180 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  UpdateInfo? updateInfo;
-  bool checking = false;
-  double? downloadProgress;
-  bool syncingDb = false;
+  int totalImoveis = 0;
+  bool syncing = false;
+  bool checkingUpdate = false;
+  double downloadProgress = 0;
 
-  Future checkAppUpdate() async {
-    setState(() => checking = true);
-    final info = await UpdateService.checkUpdate();
-    setState(() {
-      updateInfo = info;
-      checking = false;
-    });
-
-    if (info == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Você já está na versão mais recente (v1.0.10)!')),
-      );
-    }
+  @override
+  void initState() {
+    super.initState();
+    _loadStats();
   }
 
-  Future downloadApk() async {
-    if (updateInfo == null) return;
-    setState(() => downloadProgress = 0.0);
-
-    final file = await UpdateService.downloadAndInstallApk(updateInfo!.apkUrl, (p) {
-      setState(() => downloadProgress = p);
-    });
-
-    if (file != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Download concluído! Abrindo instalador do APK...')),
-      );
-    }
-    setState(() => downloadProgress = null);
+  Future<void> _loadStats() async {
+    final c = await DBHelper.instance.countImoveis();
+    if (mounted) setState(() => totalImoveis = c);
   }
 
-  Future syncFromGitHub() async {
-    setState(() => syncingDb = true);
+  Future<void> _syncGitHub() async {
+    setState(() => syncing = true);
     try {
       final res = await SyncService.syncFromGitHub();
-      final novos = res['novos'];
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Base atualizada com sucesso! $novos novos imóveis.')),
-      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Sincronizado! +${res['novos']} novos, ${res['atualizados']} atualizados.')),
+        );
+      }
+      await _loadStats();
     } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Erro: $e')));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Erro: $e')));
     } finally {
-      setState(() => syncingDb = false);
+      if (mounted) setState(() => syncing = false);
     }
+  }
+
+  Future<void> _checkUpdates() async {
+    setState(() => checkingUpdate = true);
+    final info = await UpdateService.checkUpdate();
+    if (!mounted) return;
+    setState(() => checkingUpdate = false);
+
+    if (info == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Você já está na versão mais recente (v2.0.0)!')));
+      return;
+    }
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.surfaceOf(ctx),
+        title: Text('Nova Versão v${info.version} Disponível', style: TextStyle(color: AppColors.textMainOf(ctx), fontWeight: FontWeight.w700)),
+        content: Text(info.releaseNotes, style: TextStyle(color: AppColors.textMutedOf(ctx), fontSize: 13)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Depois')),
+          ShadButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              await UpdateService.downloadAndInstall(info.apkUrl, (p) {
+                if (mounted) setState(() => downloadProgress = p);
+              });
+            },
+            child: const Text('Baixar e Instalar'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final isDark = AppColors.isDark(context);
+
     return Scaffold(
-      backgroundColor: AppColors.canvas,
-      appBar: AppBar(
-        backgroundColor: AppColors.canvas,
-        elevation: 0,
-        title: const Text('Configurações & Atualizações', style: TextStyle(color: AppColors.textMain, fontSize: 16, fontWeight: FontWeight.bold)),
-      ),
+      appBar: AppBar(title: const Text('Ajustes & Sistema')),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(14),
         children: [
-          // Atualização de APK In-App
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(10), border: Border.all(color: AppColors.border)),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+          ShadCard(
+            header: Row(
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text('Atualização do Aplicativo (APK)', style: TextStyle(color: AppColors.textMain, fontSize: 14, fontWeight: FontWeight.bold)),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(color: AppColors.surfaceElevated, borderRadius: BorderRadius.circular(4)),
-                      child: const Text('v1.0.10', style: TextStyle(color: AppColors.brandLight, fontFamily: 'JetBrains Mono', fontSize: 11, fontWeight: FontWeight.bold)),
-                    ),
-                  ],
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(color: AppColors.brand, borderRadius: BorderRadius.circular(10)),
+                  child: const Center(child: Text('i', style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w900))),
                 ),
-                const SizedBox(height: 6),
-                const Text('Busca novas compilações geradas pelo GitHub Actions e atualiza o aplicativo diretamente no celular.', style: TextStyle(color: AppColors.textMuted, fontSize: 11)),
-                const SizedBox(height: 12),
-
-                if (updateInfo != null) ...[
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(color: AppColors.success.withOpacity(0.15), borderRadius: BorderRadius.circular(6), border: Border.all(color: AppColors.success)),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('Nova versão v${updateInfo!.version} disponível!', style: const TextStyle(color: AppColors.successLight, fontWeight: FontWeight.bold, fontSize: 12)),
-                        const SizedBox(height: 4),
-                        Text(updateInfo!.releaseNotes, style: const TextStyle(color: AppColors.textMain, fontSize: 11)),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                ],
-
-                if (downloadProgress != null) ...[
-                  LinearProgressIndicator(value: downloadProgress, color: AppColors.brandLight, backgroundColor: AppColors.surfaceElevated),
-                  const SizedBox(height: 6),
-                  Text('Baixando APK: ${(downloadProgress! * 100).round()}%', textAlign: TextAlign.center, style: const TextStyle(color: AppColors.brandLight, fontSize: 11)),
-                  const SizedBox(height: 10),
-                ],
-
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        style: OutlinedButton.styleFrom(side: const BorderSide(color: AppColors.borderSubtle)),
-                        onPressed: checking ? null : checkAppUpdate,
-                        child: Text(checking ? 'Buscando...' : 'Buscar Atualização', style: const TextStyle(color: AppColors.brandLight)),
-                      ),
-                    ),
-                    if (updateInfo != null) ...[
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: ElevatedButton(
-                          style: ElevatedButton.styleFrom(backgroundColor: AppColors.success),
-                          onPressed: downloadProgress != null ? null : downloadApk,
-                          child: const Text('Baixar e Atualizar', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                        ),
-                      ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Geo Busca Imóveis', style: TextStyle(color: AppColors.textMainOf(context), fontSize: 16, fontWeight: FontWeight.w800)),
+                      Text('Versão v2.0.0 (Build 12)', style: AppTheme.mono(fontSize: 11.5, color: AppColors.brand)),
                     ],
-                  ],
+                  ),
+                ),
+                ShadBadge.success(child: Text('$totalImoveis imóveis')),
+              ],
+            ),
+            content: Text(
+              'Motor nativo offline/online com 9 drivers específicos (Caixa, BB, Leilão Imóvel, Zuk, Santander, Bradesco, Itaú, Inter, Sicredi, Smart Leilões).',
+              style: TextStyle(color: AppColors.textMutedOf(context), fontSize: 12.5, height: 1.4),
+            ),
+          ),
+
+          const SizedBox(height: 12),
+          ShadCard(
+            content: Column(
+              children: [
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('Modo Escuro (Dark Mode)', style: TextStyle(color: AppColors.textMainOf(context), fontWeight: FontWeight.w600)),
+                  subtitle: Text('Alterne entre aparência escura e clara institucional', style: TextStyle(color: AppColors.textDimOf(context), fontSize: 12)),
+                  value: isDark,
+                  activeColor: AppColors.brand,
+                  onChanged: (_) => ThemeController.toggle(),
                 ),
               ],
             ),
           ),
 
-          const SizedBox(height: 16),
-
-          // Gestão da Base SQLite
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(10), border: Border.all(color: AppColors.border)),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+          const SizedBox(height: 12),
+          ShadCard(
+            header: Text('Sincronização & Atualizações', style: TextStyle(color: AppColors.textMainOf(context), fontSize: 14, fontWeight: FontWeight.w700)),
+            content: Column(
               children: [
-                const Text('Gestão da Base de Dados SQLite', style: TextStyle(color: AppColors.textMain, fontSize: 14, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 6),
-                const Text('Sincronize a base de imóveis do celular diretamente com os dados mais recentes do GitHub.', style: TextStyle(color: AppColors.textMuted, fontSize: 11)),
-                const SizedBox(height: 12),
                 SizedBox(
                   width: double.infinity,
-                  child: ElevatedButton(
-                    style: ElevatedButton.styleFrom(backgroundColor: AppColors.brand),
-                    onPressed: syncingDb ? null : syncFromGitHub,
-                    child: Text(syncingDb ? 'Baixando do GitHub...' : 'Baixar Base do GitHub', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                  child: ShadButton.outline(
+                    onPressed: syncing ? null : _syncGitHub,
+                    icon: syncing
+                        ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.cloud_download_outlined, size: 17),
+                    child: Text(syncing ? 'Sincronizando...' : 'Sincronizar Base Seed (GitHub)'),
                   ),
                 ),
                 const SizedBox(height: 8),
                 SizedBox(
                   width: double.infinity,
-                  child: OutlinedButton(
-                    style: OutlinedButton.styleFrom(side: const BorderSide(color: AppColors.borderSubtle)),
+                  child: ShadButton(
+                    onPressed: checkingUpdate ? null : _checkUpdates,
+                    icon: const Icon(Icons.system_update_outlined, size: 17),
+                    child: Text(checkingUpdate ? 'Verificando...' : 'Verificar Atualizações do APK'),
+                  ),
+                ),
+                if (downloadProgress > 0 && downloadProgress < 1) ...[
+                  const SizedBox(height: 10),
+                  LinearProgressIndicator(value: downloadProgress, color: AppColors.brand),
+                ],
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 12),
+          ShadCard(
+            header: Text('Manutenção do Banco Local', style: TextStyle(color: AppColors.textMainOf(context), fontSize: 14, fontWeight: FontWeight.w700)),
+            content: Row(
+              children: [
+                Expanded(
+                  child: ShadButton.outline(
+                    onPressed: () async {
+                      await DBHelper.instance.clearCache();
+                      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cache de cidades e estados limpo!')));
+                    },
+                    child: const Text('Limpar Cache'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: ShadButton.destructive(
                     onPressed: () async {
                       await DBHelper.instance.resetDatabase();
-                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Base padrão restaurada com 373 imóveis!')));
+                      await _loadStats();
+                      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Banco local restaurado!')));
                     },
-                    child: const Text('Restaurar Base Padrão', style: TextStyle(color: AppColors.textDim)),
+                    child: const Text('Resetar Base'),
                   ),
                 ),
               ],

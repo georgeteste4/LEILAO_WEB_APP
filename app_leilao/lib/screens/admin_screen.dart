@@ -1,16 +1,17 @@
 import 'package:flutter/material.dart';
+import '../constants/app_theme.dart';
 import '../constants/colors.dart';
 import '../database/db_helper.dart';
 import '../models/filtro.dart';
 import '../models/fonte_dados.dart';
 import '../models/log_cron.dart';
 import '../models/token_pool.dart';
-import '../services/sync_service.dart';
 import '../services/scraper_service.dart';
-import '../widgets/fonte_form_modal.dart';
+import '../services/sync_service.dart';
 import '../widgets/filtro_form_modal.dart';
-import '../widgets/token_form_modal.dart';
+import '../widgets/fonte_form_modal.dart';
 import '../widgets/shad_components.dart';
+import '../widgets/token_form_modal.dart';
 
 class AdminScreen extends StatefulWidget {
   const AdminScreen({super.key});
@@ -37,7 +38,7 @@ class _AdminScreenState extends State<AdminScreen> with SingleTickerProviderStat
     loadAllAdminData();
   }
 
-  Future loadAllAdminData() async {
+  Future<void> loadAllAdminData() async {
     setState(() => loading = true);
     await DBHelper.instance.ensureTokensSeeded();
     final s = await DBHelper.instance.getDashboardStats();
@@ -46,6 +47,7 @@ class _AdminScreenState extends State<AdminScreen> with SingleTickerProviderStat
     final tk = await DBHelper.instance.getTokens();
     final lg = await DBHelper.instance.getLogs();
 
+    if (!mounted) return;
     setState(() {
       stats = s;
       filtros = f;
@@ -56,71 +58,83 @@ class _AdminScreenState extends State<AdminScreen> with SingleTickerProviderStat
     });
   }
 
-  Future runSingleRoutine(FiltroSalvo f) async {
+  Future<void> runSingleRoutine(FiltroSalvo f) async {
     setState(() {
       running = true;
-      runningStatus = 'Executando rotina: ' + f.nome;
+      runningStatus = 'Iniciando rotina: ${f.nome}';
     });
 
     try {
       final res = await SyncService.executeRoutine(
         f,
         onProgress: (status, novos) {
-          setState(() {
-            runningStatus = status + ' (+' + novos.toString() + ' novos)';
-          });
+          if (mounted) setState(() => runningStatus = '$status (+$novos novos)');
         },
       );
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Rotina concluída! +' + res['novos'].toString() + ' novos, ' + res['total'].toString() + ' processados em ' + res['tempo'].toString() + 's.')),
-      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Rotina "${f.nome}" concluída (${res['status']})! +${res['novos']} novos, ${res['total']} processados em ${res['tempo']}s.',
+            ),
+          ),
+        );
+      }
       await loadAllAdminData();
     } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Erro: ' + e.toString())));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Erro: $e')));
+      }
     } finally {
-      setState(() {
-        running = false;
-        runningStatus = null;
-      });
+      if (mounted) {
+        setState(() {
+          running = false;
+          runningStatus = null;
+        });
+      }
     }
   }
 
-  Future runAllRoutines() async {
-    if (filtros.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Nenhuma rotina cadastrada!')));
+  Future<void> runAllRoutines() async {
+    final activeList = filtros.where((x) => x.ativo).toList();
+    if (activeList.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Nenhuma rotina ativa para executar!')));
       return;
     }
 
     setState(() {
       running = true;
-      runningStatus = 'Iniciando execução de todas as rotinas ativas...';
+      runningStatus = 'Iniciando execução de ${activeList.length} rotinas ativas...';
     });
 
     int totalNovos = 0;
     try {
-      for (var f in filtros.where((x) => x.ativo)) {
+      for (final f in activeList) {
         final res = await SyncService.executeRoutine(
           f,
-          onProgress: (status, novos) {
-            setState(() {
-              runningStatus = '[' + f.nome + '] ' + status;
-            });
+          onProgress: (status, _) {
+            if (mounted) setState(() => runningStatus = '[${f.nome}] $status');
           },
         );
         totalNovos += (res['novos'] as int? ?? 0);
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Todas as rotinas foram executadas com sucesso! Total de +' + totalNovos.toString() + ' novos imóveis adicionados.')),
-      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Todas as rotinas executadas! +$totalNovos novos imóveis salvos.')),
+        );
+      }
       await loadAllAdminData();
     } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Erro: ' + e.toString())));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Erro: $e')));
+      }
     } finally {
-      setState(() {
-        running = false;
-        runningStatus = null;
-      });
+      if (mounted) {
+        setState(() {
+          running = false;
+          runningStatus = null;
+        });
+      }
     }
   }
 
@@ -135,31 +149,6 @@ class _AdminScreenState extends State<AdminScreen> with SingleTickerProviderStat
     });
   }
 
-  Future confirmDeleteFiltro(FiltroSalvo f) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        title: const Text('Excluir Rotina?'),
-        content: Text('Deseja realmente remover a rotina "' + f.nome + '"? Os imóveis já capturados permanecerão na base local.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: AppColors.discount),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Excluir', style: TextStyle(color: Colors.white)),
-          ),
-        ],
-      ),
-    );
-
-    if (confirm == true && f.id != null) {
-      await DBHelper.instance.deleteFiltro(f.id!);
-      await loadAllAdminData();
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Rotina excluída com sucesso!')));
-    }
-  }
-
   void openFonteModal({FonteDados? fonte}) {
     showModalBottomSheet(
       context: context,
@@ -171,685 +160,537 @@ class _AdminScreenState extends State<AdminScreen> with SingleTickerProviderStat
     });
   }
 
-  Future confirmDeleteFonte(FonteDados f) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        title: const Text('Remover Fonte?'),
-        content: Text('Deseja realmente excluir a fonte de dados "' + f.nome + '" (' + f.slug + ')?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: AppColors.discount),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Excluir', style: TextStyle(color: Colors.white)),
-          ),
-        ],
-      ),
-    );
-
-    if (confirm == true && f.id != null) {
-      await DBHelper.instance.deleteFonte(f.id!);
-      await loadAllAdminData();
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Fonte de dados removida com sucesso!')));
-    }
-  }
-
-  void openNewToken() {
+  void openTokenModal({TokenPool? token}) {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => const TokenFormModal(),
+      builder: (ctx) => TokenFormModal(token: token),
     ).then((val) {
       if (val == true) loadAllAdminData();
     });
   }
 
-  Future clearAllLogs() async {
+  Future<void> _confirmDelete(String title, String body, Future<void> Function() onDelete) async {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        title: const Text('Limpar Histórico de Logs?'),
-        content: const Text('Deseja realmente apagar todos os logs de execução registrados?'),
+        backgroundColor: AppColors.surfaceOf(ctx),
+        title: Text(title, style: TextStyle(color: AppColors.textMainOf(ctx), fontWeight: FontWeight.w700)),
+        content: Text(body, style: TextStyle(color: AppColors.textMutedOf(ctx))),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: AppColors.discount),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Limpar Tudo', style: TextStyle(color: Colors.white)),
-          ),
+          ShadButton.destructive(onPressed: () => Navigator.pop(ctx, true), child: const Text('Excluir')),
         ],
       ),
     );
-
     if (confirm == true) {
-      await DBHelper.instance.clearLogs();
+      await onDelete();
       await loadAllAdminData();
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Histórico de logs limpo com sucesso!')));
     }
   }
 
-  Future testRegisteredToken(TokenPool t) async {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Testando chave ' + t.tokenMascarado + '...')));
-    final res = await ScraperService.testarChave(t.provedor, t.token);
-    final success = res['success'] == true;
-    final msg = res['message'] ?? 'Resposta recebida';
-    final latency = res['latency_ms'] != null ? ' (' + res['latency_ms'].toString() + 'ms)' : '';
-
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        title: Row(
-          children: [
-            Icon(success ? Icons.check_circle : Icons.error, color: success ? AppColors.successLight : AppColors.discountLight),
-            const SizedBox(width: 8),
-            Text(success ? 'Chave Operacional' : 'Falha no Teste'),
-          ],
+  Future<void> _testFonte(FonteDados f) async {
+    setState(() {
+      running = true;
+      runningStatus = 'Testando driver ${f.driver} (${f.slug})...';
+    });
+    final res = await SyncService.testFonteDriver(f);
+    if (!mounted) return;
+    setState(() {
+      running = false;
+      runningStatus = null;
+    });
+    await loadAllAdminData();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          res['success'] == true
+              ? 'Driver ${f.driver} OK: ${res['count']} imóveis em ${res['latency_ms']}ms!'
+              : 'Falha em ${f.driver}: ${res['error']}',
         ),
-        content: Text(msg + latency, style: const TextStyle(fontSize: 13)),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Fechar')),
-        ],
       ),
     );
   }
 
-  Future testFonteScraper(FonteDados f) async {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Testando extração do driver ' + f.driver + ' (' + f.slug.toUpperCase() + ')...')));
-    final sw = Stopwatch()..start();
-    try {
-      final list = await ScraperService.scrapeByFonte(f.slug, uf: 'SP', pagina: 1);
-      sw.stop();
-      final count = list.length;
-      final success = count > 0;
-
-      showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: AppColors.surface,
-          title: Row(
-            children: [
-              Icon(success ? Icons.check_circle : Icons.info, color: success ? AppColors.successLight : AppColors.warningLight),
-              const SizedBox(width: 8),
-              Text(success ? 'Driver Operacional' : 'Sem Imóveis no Teste'),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Fonte: ' + f.nome, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-              const SizedBox(height: 4),
-              Text('Driver Específico: ' + f.driver, style: const TextStyle(fontFamily: 'JetBrains Mono', color: AppColors.brandLight, fontSize: 12)),
-              const SizedBox(height: 4),
-              Text('Imóveis Extraídos: ' + count.toString(), style: const TextStyle(fontSize: 12)),
-              Text('Latência / Tempo: ' + sw.elapsedMilliseconds.toString() + 'ms', style: const TextStyle(color: AppColors.textDim, fontSize: 11)),
-            ],
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Fechar')),
-          ],
-        ),
-      );
-    } catch (e) {
-      sw.stop();
-      showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: AppColors.surface,
-          title: const Row(
-            children: [
-              Icon(Icons.error, color: AppColors.discountLight),
-              SizedBox(width: 8),
-              Text('Erro no Teste do Driver'),
-            ],
-          ),
-          content: Text(e.toString(), style: const TextStyle(fontSize: 12)),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Fechar')),
-          ],
-        ),
-      );
-    }
+  Future<void> _testToken(TokenPool t) async {
+    setState(() {
+      running = true;
+      runningStatus = 'Testando chave ${t.provedor} (${t.tokenMascarado})...';
+    });
+    final res = await ScraperService.testarChave(t.provedor, t.token);
+    if (!mounted) return;
+    setState(() {
+      running = false;
+      runningStatus = null;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('${res['message']} (${res['latency_ms'] ?? 0}ms)'),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: AppColors.canvas,
       appBar: AppBar(
-        backgroundColor: AppColors.canvas,
-        titleSpacing: 16,
-        title: const Text('Gestão de Rotinas & Scrapers', style: TextStyle(color: AppColors.textMain, fontSize: 16, fontWeight: FontWeight.bold)),
+        title: const Text('Administração & Cron'),
         actions: [
-          IconButton(icon: const Icon(Icons.refresh, color: AppColors.textDim, size: 20), onPressed: loadAllAdminData),
-          const SizedBox(width: 8),
+          IconButton(
+            tooltip: 'Atualizar Dados',
+            onPressed: loadAllAdminData,
+            icon: const Icon(Icons.refresh),
+          ),
         ],
         bottom: TabBar(
           controller: tabController,
-          labelColor: AppColors.brandLight,
-          unselectedLabelColor: AppColors.textDim,
-          indicatorColor: AppColors.brandLight,
-          indicatorSize: TabBarIndicatorSize.label,
-          labelStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-          tabs: const [
-            Tab(text: 'Rotinas'),
-            Tab(text: 'Fontes'),
-            Tab(text: 'Chaves API'),
-            Tab(text: 'Logs'),
+          isScrollable: true,
+          indicatorColor: AppColors.brand,
+          labelColor: AppColors.brand,
+          unselectedLabelColor: AppColors.textMutedOf(context),
+          labelStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+          tabs: [
+            Tab(text: 'Rotinas (${filtros.length})'),
+            Tab(text: 'Fontes (${fontes.length})'),
+            Tab(text: 'Chaves (${tokens.length})'),
+            Tab(text: 'Logs (${logs.length})'),
           ],
         ),
       ),
-      body: loading
-          ? const Center(child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.brandLight))
-          : TabBarView(
-              controller: tabController,
-              children: [
-                _buildRotinasTab(),
-                _buildFontesTab(),
-                _buildTokensTab(),
-                _buildLogsTab(),
-              ],
-            ),
-    );
-  }
-
-  // ==========================================
-  // TAB 1: ROTINAS DE CAPTURA & DASHBOARD STATS
-  // ==========================================
-  Widget _buildRotinasTab() {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        // 4 Cards de Métricas
-        Row(
-          children: [
-            Expanded(child: _metricCard('IMÓVEIS NO BANCO', (stats['total_imoveis'] ?? 0).toString(), AppColors.brandLight)),
-            const SizedBox(width: 8),
-            Expanded(child: _metricCard('FILTROS ATIVOS', (stats['total_filtros'] ?? 0).toString(), AppColors.successLight)),
-          ],
-        ),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(child: _metricCard('EXECUÇÕES DE CRON', (stats['total_execucoes'] ?? 0).toString(), AppColors.warningLight)),
-            const SizedBox(width: 8),
-            Expanded(child: _metricCard('ÚLTIMA SYNC', (stats['ultima_sync'] ?? '-').toString(), AppColors.textMain)),
-          ],
-        ),
-
-        if (runningStatus != null)
-          Container(
-            margin: const EdgeInsets.only(top: 12),
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(color: AppColors.surfaceElevated, borderRadius: BorderRadius.circular(8), border: Border.all(color: AppColors.brandLight)),
-            child: Row(
-              children: [
-                const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.brandLight)),
-                const SizedBox(width: 10),
-                Expanded(child: Text(runningStatus!, style: const TextStyle(color: AppColors.brandLight, fontSize: 12, fontWeight: FontWeight.bold))),
-              ],
-            ),
-          ),
-
-        const SizedBox(height: 18),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('Filtros Cadastrados & Rotinas', style: TextStyle(color: AppColors.textMain, fontSize: 14, fontWeight: FontWeight.bold)),
-                Text(filtros.length.toString() + ' rotinas salvas no SQLite', style: const TextStyle(color: AppColors.textDim, fontSize: 11)),
-              ],
-            ),
-            Row(
-              children: [
-                OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(side: const BorderSide(color: AppColors.borderSubtle), padding: const EdgeInsets.symmetric(horizontal: 8)),
-                  onPressed: () => openFiltroModal(),
-                  icon: const Icon(Icons.add, size: 14, color: AppColors.brandLight),
-                  label: const Text('Novo Filtro', style: TextStyle(color: AppColors.brandLight, fontSize: 11)),
-                ),
-                const SizedBox(width: 6),
-                ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(backgroundColor: AppColors.brand, padding: const EdgeInsets.symmetric(horizontal: 10)),
-                  onPressed: running ? null : runAllRoutines,
-                  icon: const Icon(Icons.play_arrow, size: 14, color: Colors.white),
-                  label: const Text('Baixar Tudo', style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
-                ),
-              ],
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-
-        if (filtros.isEmpty)
-          Center(
-            child: Padding(
-              padding: const EdgeInsets.all(32),
-              child: Column(
+      body: Column(
+        children: [
+          if (running && runningStatus != null)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              color: AppColors.brand.withOpacity(0.14),
+              child: Row(
                 children: [
-                  Icon(Icons.tune_outlined, size: 48, color: AppColors.textDim.withOpacity(0.4)),
-                  const SizedBox(height: 8),
-                  const Text('Nenhuma rotina cadastrada', style: TextStyle(color: AppColors.textMain, fontSize: 13, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 4),
-                  const Text('Toque em "+ Novo Filtro" para definir estado, município, fontes e palavras-chave de captura.', textAlign: TextAlign.center, style: TextStyle(color: AppColors.textDim, fontSize: 11)),
-                ],
-              ),
-            ),
-          )
-        else
-          ...filtros.map((f) => Container(
-            margin: const EdgeInsets.only(bottom: 10),
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(10), border: Border.all(color: AppColors.border)),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                      child: Text(f.nome, style: const TextStyle(color: AppColors.textMain, fontSize: 14, fontWeight: FontWeight.bold)),
-                    ),
-                    Switch(
-                      value: f.ativo,
-                      activeColor: AppColors.brandLight,
-                      onChanged: (val) async {
-                        await DBHelper.instance.toggleFiltro(f.id!, f.ativo);
-                        loadAllAdminData();
-                      },
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-
-                // Localização
-                Row(
-                  children: [
-                    const Icon(Icons.place_outlined, size: 13, color: AppColors.brandLight),
-                    const SizedBox(width: 4),
-                    Text(
-                      'Estado: ' + f.uf + (f.municipio != null && f.municipio!.isNotEmpty ? ' • Cidade: ' + f.municipio! : ' (Todo o Estado)'),
-                      style: const TextStyle(color: AppColors.textMuted, fontSize: 12),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-
-                // Fontes configuradas
-                Wrap(
-                  spacing: 4,
-                  runSpacing: 4,
-                  children: f.fontesList.map((slug) => ShadBadge.secondary(
-                    child: Text(slug.toUpperCase()),
-                  )).toList(),
-                ),
-
-                if (f.termoBusca != null && f.termoBusca!.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Text('Palavra-chave: "' + f.termoBusca! + '"', style: const TextStyle(color: AppColors.textDim, fontSize: 11, fontStyle: FontStyle.italic)),
-                ],
-
-                const SizedBox(height: 10),
-                const Divider(color: AppColors.border, height: 1),
-                const SizedBox(height: 8),
-
-                // Ações da Rotina: Baixar Tudo, Editar, Excluir
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Row(
-                      children: [
-                        IconButton(
-                          icon: const Icon(Icons.edit_outlined, size: 18, color: AppColors.brandLight),
-                          tooltip: 'Editar Rotina',
-                          onPressed: () => openFiltroModal(filtro: f),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.delete_outline, size: 18, color: AppColors.discountLight),
-                          tooltip: 'Excluir Rotina',
-                          onPressed: () => confirmDeleteFiltro(f),
-                        ),
-                      ],
-                    ),
-                    ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(backgroundColor: AppColors.brand, padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6)),
-                      onPressed: running ? null : () => runSingleRoutine(f),
-                      icon: const Icon(Icons.download, size: 14, color: Colors.white),
-                      label: const Text('Baixar Tudo', style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          )),
-      ],
-    );
-  }
-
-  // ==========================================
-  // TAB 2: FONTES DE DADOS & DRIVERS ESPECÍFICOS
-  // ==========================================
-  Widget _buildFontesTab() {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('Fontes de Dados & Drivers Específicos', style: TextStyle(color: AppColors.textMain, fontSize: 13, fontWeight: FontWeight.bold)),
-                Text(fontes.length.toString() + ' portais de leilão mapeados', style: const TextStyle(color: AppColors.textMuted, fontSize: 11)),
-              ],
-            ),
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(backgroundColor: AppColors.brand, padding: const EdgeInsets.symmetric(horizontal: 10)),
-              onPressed: () => openFonteModal(),
-              icon: const Icon(Icons.add, size: 14, color: Colors.white),
-              label: const Text('Conectar Fonte', style: TextStyle(color: Colors.white, fontSize: 11)),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-
-        ...fontes.map((f) => Container(
-          margin: const EdgeInsets.only(bottom: 8),
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(10), border: Border.all(color: AppColors.border)),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
+                  const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.brand)),
+                  const SizedBox(width: 10),
                   Expanded(
-                    child: Text(f.nome, style: const TextStyle(color: AppColors.textMain, fontSize: 13, fontWeight: FontWeight.bold)),
-                  ),
-                  Row(
-                    children: [
-                      IconButton(
-                        icon: const Icon(Icons.play_circle_outline, color: AppColors.successLight, size: 20),
-                        tooltip: 'Testar Driver Específico',
-                        onPressed: () => testFonteScraper(f),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.edit_outlined, color: AppColors.brandLight, size: 18),
-                        tooltip: 'Editar Fonte',
-                        onPressed: () => openFonteModal(fonte: f),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.delete_outline, color: AppColors.discountLight, size: 18),
-                        tooltip: 'Remover Fonte',
-                        onPressed: () => confirmDeleteFonte(f),
-                      ),
-                      Switch(
-                        value: f.ativo,
-                        activeColor: AppColors.brandLight,
-                        onChanged: (val) async {
-                          await DBHelper.instance.toggleFonte(f.id!, f.ativo);
-                          loadAllAdminData();
-                        },
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(color: AppColors.surfaceElevated, borderRadius: BorderRadius.circular(4)),
-                    child: Text(f.slug.toUpperCase(), style: const TextStyle(color: AppColors.brandLight, fontFamily: 'JetBrains Mono', fontSize: 10, fontWeight: FontWeight.bold)),
-                  ),
-                  const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: f.driver != 'GenericSource' ? AppColors.successBg : AppColors.surfaceElevated,
-                      borderRadius: BorderRadius.circular(4),
-                      border: Border.all(color: f.driver != 'GenericSource' ? AppColors.success.withOpacity(0.3) : AppColors.border),
-                    ),
                     child: Text(
-                      'Driver: ' + f.driver,
-                      style: TextStyle(
-                        color: f.driver != 'GenericSource' ? AppColors.successLight : AppColors.textDim,
-                        fontFamily: 'JetBrains Mono',
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
-                      ),
+                      runningStatus!,
+                      style: AppTheme.mono(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.brand),
                     ),
                   ),
                 ],
               ),
-              if (f.urlBase.isNotEmpty) ...[
-                const SizedBox(height: 4),
-                Text(f.urlBase, style: const TextStyle(color: AppColors.textDim, fontSize: 11)),
-              ],
-            ],
-          ),
-        )),
-      ],
-    );
-  }
-
-  // ==========================================
-  // TAB 3: POOL DE CHAVES / TOKENS
-  // ==========================================
-  Widget _buildTokensTab() {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('Pool de Chaves de Scraping', style: TextStyle(color: AppColors.textMain, fontSize: 13, fontWeight: FontWeight.bold)),
-                Text(tokens.length.toString() + ' chaves cadastradas no SQLite', style: const TextStyle(color: AppColors.textMuted, fontSize: 11)),
-              ],
             ),
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(backgroundColor: AppColors.brand, padding: const EdgeInsets.symmetric(horizontal: 10)),
-              onPressed: openNewToken,
-              icon: const Icon(Icons.add, size: 14, color: Colors.white),
-              label: const Text('Nova Chave', style: TextStyle(color: Colors.white, fontSize: 11)),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-
-        if (tokens.isEmpty)
-          Center(
-            child: Padding(
-              padding: const EdgeInsets.all(32),
-              child: Column(
-                children: const [
-                  Icon(Icons.vpn_key_outlined, size: 48, color: AppColors.textDim),
-                  SizedBox(height: 8),
-                  Text('Nenhuma chave de API no pool', style: TextStyle(color: AppColors.textMain, fontSize: 13, fontWeight: FontWeight.bold)),
-                  SizedBox(height: 4),
-                  Text('Adicione tokens do Scrape.do ou Firecrawl para rotacionar requisições em portais bloqueados.', textAlign: TextAlign.center, style: TextStyle(color: AppColors.textDim, fontSize: 11)),
+          // KPI Row
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  _kpi('IMÓVEIS', '${stats['total_imoveis'] ?? 0}', AppColors.brand),
+                  const SizedBox(width: 8),
+                  _kpi('DESC. MÉDIO', '${((stats['desconto_medio'] as double?) ?? 0).toStringAsFixed(1)}%', AppColors.discount),
+                  const SizedBox(width: 8),
+                  _kpi('ROTINAS ATIVAS', '${stats['total_filtros'] ?? 0}', AppColors.success),
+                  const SizedBox(width: 8),
+                  _kpi('CHAVES ATIVAS', '${stats['tokens_ativos'] ?? 0}', AppColors.warning),
                 ],
               ),
             ),
-          )
-        else
-          ...tokens.map((t) => Container(
-            margin: const EdgeInsets.only(bottom: 8),
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(10), border: Border.all(color: AppColors.border)),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+          ),
+          Expanded(
+            child: loading
+                ? const Center(child: CircularProgressIndicator(color: AppColors.brand))
+                : TabBarView(
+                    controller: tabController,
                     children: [
-                      Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(color: AppColors.surfaceElevated, borderRadius: BorderRadius.circular(4)),
-                            child: Text(t.provedor.toUpperCase(), style: const TextStyle(color: AppColors.brandLight, fontFamily: 'JetBrains Mono', fontSize: 10, fontWeight: FontWeight.bold)),
-                          ),
-                          const SizedBox(width: 8),
-                          Container(
-                            width: 6,
-                            height: 6,
-                            decoration: BoxDecoration(shape: BoxShape.circle, color: t.ativo ? AppColors.successLight : AppColors.discountLight),
-                          ),
-                          const SizedBox(width: 4),
-                          Text(t.ativo ? 'Ativa' : 'Pausada', style: TextStyle(color: t.ativo ? AppColors.successLight : AppColors.discountLight, fontSize: 10)),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Text('Chave: ' + t.tokenMascarado, style: const TextStyle(color: AppColors.textMain, fontFamily: 'JetBrains Mono', fontSize: 11)),
-                      Text('Limite: ' + t.limiteMensal.toString() + ' req/mês', style: const TextStyle(color: AppColors.textDim, fontSize: 10)),
+                      _buildRotinasTab(),
+                      _buildFontesTab(),
+                      _buildTokensTab(),
+                      _buildLogsTab(),
                     ],
                   ),
-                ),
-                Row(
-                  children: [
-                    IconButton(
-                      icon: const Icon(Icons.speed, color: AppColors.brandLight, size: 18),
-                      tooltip: 'Testar Conexão',
-                      onPressed: () => testRegisteredToken(t),
-                    ),
-                    Switch(
-                      value: t.ativo,
-                      activeColor: AppColors.brandLight,
-                      onChanged: (val) async {
-                        await DBHelper.instance.toggleToken(t.id!, t.ativo);
-                        loadAllAdminData();
-                      },
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.delete_outline, color: AppColors.discountLight, size: 18),
-                      tooltip: 'Excluir Chave',
-                      onPressed: () async {
-                        await DBHelper.instance.deleteToken(t.id!);
-                        loadAllAdminData();
-                      },
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          )),
-      ],
+          ),
+        ],
+      ),
     );
   }
 
-  // ==========================================
-  // TAB 4: HISTÓRICO DE LOGS
-  // ==========================================
-  Widget _buildLogsTab() {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('Histórico de Execuções de Rotina', style: TextStyle(color: AppColors.textMain, fontSize: 13, fontWeight: FontWeight.bold)),
-                Text(logs.length.toString() + ' execuções registradas', style: const TextStyle(color: AppColors.textMuted, fontSize: 11)),
-              ],
-            ),
-            Row(
-              children: [
-                if (logs.isNotEmpty)
-                  OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(side: const BorderSide(color: AppColors.discountLight), padding: const EdgeInsets.symmetric(horizontal: 8)),
-                    onPressed: clearAllLogs,
-                    icon: const Icon(Icons.delete_sweep, size: 14, color: AppColors.discountLight),
-                    label: const Text('Limpar', style: TextStyle(color: AppColors.discountLight, fontSize: 11)),
-                  ),
-                const SizedBox(width: 8),
-                TextButton(
-                  onPressed: loadAllAdminData,
-                  child: const Text('Atualizar', style: TextStyle(color: AppColors.brandLight, fontSize: 11)),
-                ),
-              ],
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-
-        if (logs.isEmpty)
-          Center(
-            child: Padding(
-              padding: const EdgeInsets.all(32),
-              child: Column(
-                children: const [
-                  Icon(Icons.history_outlined, size: 48, color: AppColors.textDim),
-                  SizedBox(height: 8),
-                  Text('Nenhum log registrado ainda', style: TextStyle(color: AppColors.textMain, fontSize: 13, fontWeight: FontWeight.bold)),
-                  SizedBox(height: 4),
-                  Text('Execute uma rotina de cron para registrar o histórico.', style: TextStyle(color: AppColors.textDim, fontSize: 11)),
-                ],
-              ),
-            ),
-          )
-        else
-          ...logs.map((l) => Container(
-            margin: const EdgeInsets.only(bottom: 6),
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(8), border: Border.all(color: AppColors.border)),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(l.filtroNome, style: const TextStyle(color: AppColors.textMain, fontSize: 12, fontWeight: FontWeight.bold)),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: l.status == 'sucesso' ? AppColors.successBg : AppColors.discountBg,
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: Text(l.status.toUpperCase(), style: TextStyle(color: l.status == 'sucesso' ? AppColors.successLight : AppColors.discountLight, fontFamily: 'JetBrains Mono', fontSize: 9, fontWeight: FontWeight.bold)),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text('+' + l.novos.toString() + ' novos • ' + l.totalImoveis.toString() + ' total processados', style: const TextStyle(color: AppColors.brandLight, fontFamily: 'JetBrains Mono', fontSize: 11)),
-                    Text(l.tempoSegundos.toString() + 's • ' + (l.executadoEm.length >= 16 ? l.executadoEm.substring(0, 16).replaceAll('T', ' ') : l.executadoEm), style: const TextStyle(color: AppColors.textDim, fontFamily: 'JetBrains Mono', fontSize: 10)),
-                  ],
-                ),
-              ],
-            ),
-          )),
-      ],
-    );
-  }
-
-  Widget _metricCard(String label, String value, Color col) {
+  Widget _kpi(String label, String value, Color color) {
     return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(8), border: Border.all(color: AppColors.border)),
+      width: 118,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceOf(context),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppColors.borderOf(context)),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label, style: const TextStyle(color: AppColors.textDim, fontSize: 9, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 4),
-          Text(value, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: col, fontFamily: 'JetBrains Mono', fontSize: 16, fontWeight: FontWeight.bold)),
+          Text(label, style: TextStyle(color: AppColors.textDimOf(context), fontSize: 9.5, fontWeight: FontWeight.w800)),
+          const SizedBox(height: 3),
+          Text(value, style: AppTheme.mono(fontSize: 17, fontWeight: FontWeight.w800, color: color)),
         ],
       ),
+    );
+  }
+
+  // =========================================================================
+  // TAB 1: ROTINAS
+  // =========================================================================
+  Widget _buildRotinasTab() {
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: ShadButton(
+                onPressed: running ? null : () => openFiltroModal(),
+                icon: const Icon(Icons.add, size: 17),
+                child: const Text('Nova Rotina'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: ShadButton.success(
+                onPressed: running ? null : runAllRoutines,
+                icon: const Icon(Icons.download_for_offline_outlined, size: 17),
+                child: const Text('Baixar Tudo'),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        if (filtros.isEmpty)
+          ShadCard(content: Center(child: Text('Nenhuma rotina cadastrada.', style: TextStyle(color: AppColors.textMutedOf(context))))),
+        ...filtros.map((f) => Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: ShadCard(
+                header: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(f.nome, style: TextStyle(color: AppColors.textMainOf(context), fontSize: 14.5, fontWeight: FontWeight.w700)),
+                          const SizedBox(height: 4),
+                          Wrap(
+                            spacing: 5,
+                            runSpacing: 5,
+                            children: [
+                              ShadBadge(child: Text('UF: ${f.uf}')),
+                              if (f.municipio != null && f.municipio!.isNotEmpty) ShadBadge.secondary(child: Text(f.municipio!)),
+                              if (f.tipo != null && f.tipo!.isNotEmpty) ShadBadge.secondary(child: Text(f.tipo!)),
+                              ShadBadge.outline(child: Text('${f.maxPaginas} págs')),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    Switch(
+                      value: f.ativo,
+                      activeColor: AppColors.success,
+                      onChanged: (_) async {
+                        if (f.id != null) {
+                          await DBHelper.instance.toggleFiltro(f.id!, f.ativo);
+                          await loadAllAdminData();
+                        }
+                      },
+                    ),
+                  ],
+                ),
+                content: Wrap(
+                  spacing: 5,
+                  runSpacing: 5,
+                  children: f.fontesList.map((s) => ShadBadge.secondary(child: Text(s.toUpperCase()))).toList(),
+                ),
+                footer: Row(
+                  children: [
+                    Expanded(
+                      child: ShadButton.outline(
+                        height: 34,
+                        onPressed: running ? null : () => runSingleRoutine(f),
+                        icon: const Icon(Icons.play_arrow, size: 16, color: AppColors.brand),
+                        child: const Text('Executar', style: TextStyle(fontSize: 12)),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    IconButton(
+                      tooltip: 'Editar Rotina',
+                      onPressed: () => openFiltroModal(filtro: f),
+                      icon: const Icon(Icons.edit_outlined, size: 19),
+                    ),
+                    IconButton(
+                      tooltip: 'Excluir Rotina',
+                      onPressed: () => _confirmDelete(
+                        'Excluir Rotina?',
+                        'Remover "${f.nome}"? Os imóveis já salvos serão mantidos.',
+                        () async {
+                          if (f.id != null) await DBHelper.instance.deleteFiltro(f.id!);
+                        },
+                      ),
+                      icon: const Icon(Icons.delete_outline, size: 19, color: AppColors.discount),
+                    ),
+                  ],
+                ),
+              ),
+            )),
+      ],
+    );
+  }
+
+  // =========================================================================
+  // TAB 2: FONTES DE DADOS
+  // =========================================================================
+  Widget _buildFontesTab() {
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        SizedBox(
+          width: double.infinity,
+          child: ShadButton(
+            onPressed: () => openFonteModal(),
+            icon: const Icon(Icons.add, size: 17),
+            child: const Text('Cadastrar Nova Fonte'),
+          ),
+        ),
+        const SizedBox(height: 12),
+        ...fontes.map((ft) => Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: ShadCard(
+                header: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(ft.nome, style: TextStyle(color: AppColors.textMainOf(context), fontSize: 14.5, fontWeight: FontWeight.w700)),
+                          const SizedBox(height: 4),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: [
+                              ShadBadge(child: Text(ft.driver)),
+                              ShadBadge.secondary(child: Text('slug: ${ft.slug}')),
+                              ShadBadge.success(child: Text('${ft.totalColetados} coletados')),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    Switch(
+                      value: ft.ativo,
+                      activeColor: AppColors.success,
+                      onChanged: (_) async {
+                        if (ft.id != null) {
+                          await DBHelper.instance.toggleFonte(ft.id!, ft.ativo);
+                          await loadAllAdminData();
+                        }
+                      },
+                    ),
+                  ],
+                ),
+                content: Text(
+                  ft.urlBase.isNotEmpty ? ft.urlBase : (ft.descricao ?? ''),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTheme.mono(fontSize: 11, color: AppColors.textDimOf(context)),
+                ),
+                footer: Row(
+                  children: [
+                    Expanded(
+                      child: ShadButton.outline(
+                        height: 34,
+                        onPressed: running ? null : () => _testFonte(ft),
+                        icon: const Icon(Icons.play_circle_outline, size: 16, color: AppColors.brand),
+                        child: const Text('Testar Driver', style: TextStyle(fontSize: 12)),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    IconButton(
+                      tooltip: 'Editar Fonte',
+                      onPressed: () => openFonteModal(fonte: ft),
+                      icon: const Icon(Icons.edit_outlined, size: 19),
+                    ),
+                    IconButton(
+                      tooltip: 'Excluir Fonte',
+                      onPressed: () => _confirmDelete(
+                        'Excluir Fonte?',
+                        'Remover "${ft.nome}" (${ft.driver})?',
+                        () async {
+                          if (ft.id != null) await DBHelper.instance.deleteFonte(ft.id!);
+                        },
+                      ),
+                      icon: const Icon(Icons.delete_outline, size: 19, color: AppColors.discount),
+                    ),
+                  ],
+                ),
+              ),
+            )),
+      ],
+    );
+  }
+
+  // =========================================================================
+  // TAB 3: CHAVES & PROXY POOL
+  // =========================================================================
+  Widget _buildTokensTab() {
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        SizedBox(
+          width: double.infinity,
+          child: ShadButton(
+            onPressed: () => openTokenModal(),
+            icon: const Icon(Icons.key_outlined, size: 17),
+            child: const Text('Adicionar Chave Scrape.do / Firecrawl'),
+          ),
+        ),
+        const SizedBox(height: 12),
+        ...tokens.map((t) {
+          final isOk = t.isOperational;
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: ShadCard(
+              header: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            ShadBadge(child: Text(t.provedor.toUpperCase())),
+                            const SizedBox(width: 6),
+                            isOk
+                                ? const ShadBadge.success(child: Text('OPERACIONAL'))
+                                : ShadBadge.warning(child: Text(t.estadoManual.toUpperCase())),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(t.tokenMascarado, style: AppTheme.mono(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.textMainOf(context))),
+                      ],
+                    ),
+                  ),
+                  Switch(
+                    value: t.estadoManual == 'ativo',
+                    activeColor: AppColors.success,
+                    onChanged: (_) async {
+                      if (t.id != null) {
+                        await DBHelper.instance.toggleToken(t.id!, t.estadoManual == 'ativo');
+                        await loadAllAdminData();
+                      }
+                    },
+                  ),
+                ],
+              ),
+              content: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Uso: ${t.requisicoesUsadas} / ${t.limiteMensal} reqs  •  Falhas: ${t.falhasConsecutivas}',
+                    style: AppTheme.mono(fontSize: 11, color: AppColors.textMutedOf(context)),
+                  ),
+                  if (t.ultimoErro != null && t.ultimoErro!.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text('Último erro: ${t.ultimoErro}', style: const TextStyle(color: AppColors.discount, fontSize: 11)),
+                  ],
+                ],
+              ),
+              footer: Row(
+                children: [
+                  Expanded(
+                    child: ShadButton.outline(
+                      height: 34,
+                      onPressed: running ? null : () => _testToken(t),
+                      icon: const Icon(Icons.bolt, size: 16, color: AppColors.warning),
+                      child: const Text('Testar Chave', style: TextStyle(fontSize: 12)),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  IconButton(
+                    tooltip: 'Editar Chave',
+                    onPressed: () => openTokenModal(token: t),
+                    icon: const Icon(Icons.edit_outlined, size: 19),
+                  ),
+                  IconButton(
+                    tooltip: 'Excluir Chave',
+                    onPressed: () => _confirmDelete(
+                      'Excluir Chave?',
+                      'Remover chave ${t.tokenMascarado} (${t.provedor})?',
+                      () async {
+                        if (t.id != null) await DBHelper.instance.deleteToken(t.id!);
+                      },
+                    ),
+                    icon: const Icon(Icons.delete_outline, size: 19, color: AppColors.discount),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }),
+      ],
+    );
+  }
+
+  // =========================================================================
+  // TAB 4: LOGS DE EXECUÇÃO
+  // =========================================================================
+  Widget _buildLogsTab() {
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text('Histórico Recente', style: TextStyle(color: AppColors.textMainOf(context), fontSize: 14, fontWeight: FontWeight.w700)),
+            if (logs.isNotEmpty)
+              TextButton.icon(
+                onPressed: () async {
+                  await DBHelper.instance.clearLogs();
+                  await loadAllAdminData();
+                },
+                icon: const Icon(Icons.delete_sweep_outlined, size: 16, color: AppColors.discount),
+                label: const Text('Limpar', style: TextStyle(color: AppColors.discount, fontSize: 12)),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (logs.isEmpty)
+          ShadCard(content: Center(child: Text('Nenhuma execução registrada.', style: TextStyle(color: AppColors.textMutedOf(context))))),
+        ...logs.map((l) => Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: ShadCard(
+                header: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Text(l.filtroNome, style: TextStyle(color: AppColors.textMainOf(context), fontSize: 13.5, fontWeight: FontWeight.w700)),
+                    ),
+                    l.status == 'sucesso'
+                        ? const ShadBadge.success(child: Text('SUCESSO'))
+                        : (l.status == 'parcial'
+                            ? const ShadBadge.warning(child: Text('PARCIAL'))
+                            : const ShadBadge.destructive(child: Text('ERRO'))),
+                  ],
+                ),
+                content: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '+${l.novos} novos  •  ${l.atualizados} atualizados  •  ${l.totalPaginas} págs  •  ${l.tempoSegundos}s',
+                      style: AppTheme.mono(fontSize: 11.5, color: AppColors.textMutedOf(context)),
+                    ),
+                    if (l.detalhes != null && l.detalhes!.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(l.detalhes!, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: AppColors.textDimOf(context), fontSize: 11)),
+                    ],
+                  ],
+                ),
+              ),
+            )),
+      ],
     );
   }
 }

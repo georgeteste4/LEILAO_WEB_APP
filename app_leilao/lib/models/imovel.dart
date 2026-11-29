@@ -19,6 +19,7 @@ class Imovel {
   final String? numeroMatricula;
   final String? linkLeiloeiro;
   final String? nomeLeiloeiro;
+  final String? descricao;
   final String linkOriginal;
   final String imagem;
   final String status;
@@ -44,6 +45,7 @@ class Imovel {
     this.numeroMatricula,
     this.linkLeiloeiro,
     this.nomeLeiloeiro,
+    this.descricao,
     required this.linkOriginal,
     required this.imagem,
     this.status = 'ativo',
@@ -54,6 +56,50 @@ class Imovel {
       return valorAvaliacao! - valorLeilao!;
     }
     return null;
+  }
+
+  Imovel copyWith({
+    String? dataEncerramento,
+    String? dataInclusao,
+    String? edital,
+    String? linkMatricula,
+    String? numeroMatricula,
+    String? linkLeiloeiro,
+    String? nomeLeiloeiro,
+    String? descricao,
+    String? endereco,
+    String? cidade,
+    double? valorAvaliacao,
+    double? valorLeilao,
+    double? desconto,
+    String? imagem,
+  }) {
+    return Imovel(
+      id: id,
+      hashImovel: hashImovel,
+      fonteSlug: fonteSlug,
+      filtroId: filtroId,
+      titulo: titulo,
+      tipo: tipo,
+      endereco: endereco ?? this.endereco,
+      cidade: cidade ?? this.cidade,
+      uf: uf,
+      valorAvaliacao: valorAvaliacao ?? this.valorAvaliacao,
+      valorLeilao: valorLeilao ?? this.valorLeilao,
+      desconto: desconto ?? this.desconto,
+      modalidade: modalidade,
+      dataEncerramento: dataEncerramento ?? this.dataEncerramento,
+      dataInclusao: dataInclusao ?? this.dataInclusao,
+      edital: edital ?? this.edital,
+      linkMatricula: linkMatricula ?? this.linkMatricula,
+      numeroMatricula: numeroMatricula ?? this.numeroMatricula,
+      linkLeiloeiro: linkLeiloeiro ?? this.linkLeiloeiro,
+      nomeLeiloeiro: nomeLeiloeiro ?? this.nomeLeiloeiro,
+      descricao: descricao ?? this.descricao,
+      linkOriginal: linkOriginal,
+      imagem: imagem ?? this.imagem,
+      status: status,
+    );
   }
 
   factory Imovel.fromMap(Map<String, dynamic> map) {
@@ -78,6 +124,7 @@ class Imovel {
       numeroMatricula: map['numero_matricula'],
       linkLeiloeiro: map['link_leiloeiro'],
       nomeLeiloeiro: map['nome_leiloeiro'],
+      descricao: map['descricao'],
       linkOriginal: map['link_original'] ?? map['link'] ?? '',
       imagem: map['imagem'] ?? '',
       status: map['status'] ?? 'ativo',
@@ -106,6 +153,7 @@ class Imovel {
       'numero_matricula': numeroMatricula,
       'link_leiloeiro': linkLeiloeiro,
       'nome_leiloeiro': nomeLeiloeiro,
+      'descricao': descricao,
       'link_original': linkOriginal,
       'imagem': imagem,
       'status': status,

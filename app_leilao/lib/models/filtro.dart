@@ -7,6 +7,7 @@ class FiltroSalvo {
   final String? dataFinal;
   final String? termoBusca;
   final String? fontesSlugs;
+  final int maxPaginas;
   final bool ativo;
 
   FiltroSalvo({
@@ -18,6 +19,7 @@ class FiltroSalvo {
     this.dataFinal,
     this.termoBusca,
     this.fontesSlugs,
+    this.maxPaginas = 5,
     this.ativo = true,
   });
 
@@ -40,6 +42,7 @@ class FiltroSalvo {
       dataFinal: map['data_final'] ?? map['data_final_leilao'],
       termoBusca: map['termo_busca'],
       fontesSlugs: map['fontes_slugs'] ?? map['fontes'],
+      maxPaginas: (map['max_paginas'] as int?) ?? 5,
       ativo: (map['ativo'] == 1 || map['ativo'] == true),
     );
   }
@@ -54,6 +57,7 @@ class FiltroSalvo {
       'data_final': dataFinal,
       'termo_busca': termoBusca,
       'fontes_slugs': fontesSlugs,
+      'max_paginas': maxPaginas,
       'ativo': ativo ? 1 : 0,
     };
   }

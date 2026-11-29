@@ -8,6 +8,7 @@ class LogCron {
   final int novos;
   final int atualizados;
   final int tempoSegundos;
+  final String? detalhes;
   final String executadoEm;
 
   LogCron({
@@ -20,6 +21,7 @@ class LogCron {
     required this.novos,
     required this.atualizados,
     required this.tempoSegundos,
+    this.detalhes,
     required this.executadoEm,
   });
 
@@ -34,6 +36,7 @@ class LogCron {
       novos: map['novos'] ?? 0,
       atualizados: map['atualizados'] ?? 0,
       tempoSegundos: map['tempo_segundos'] ?? 0,
+      detalhes: map['detalhes'],
       executadoEm: map['executado_em'] ?? DateTime.now().toIso8601String(),
     );
   }

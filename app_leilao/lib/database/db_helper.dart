@@ -27,7 +27,7 @@ class DBHelper {
 
     return await openDatabase(
       path,
-      version: 3,
+      version: 4,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
     );
@@ -56,6 +56,7 @@ class DBHelper {
         numero_matricula TEXT,
         link_leiloeiro TEXT,
         nome_leiloeiro TEXT,
+        descricao TEXT,
         link_original TEXT NOT NULL,
         imagem TEXT,
         status TEXT DEFAULT 'ativo',
@@ -74,6 +75,7 @@ class DBHelper {
         data_final TEXT,
         termo_busca TEXT,
         fontes_slugs TEXT,
+        max_paginas INTEGER DEFAULT 5,
         ativo INTEGER DEFAULT 1,
         criado_em TEXT DEFAULT CURRENT_TIMESTAMP
       );
@@ -102,6 +104,10 @@ class DBHelper {
         limite_mensal INTEGER DEFAULT 1000,
         requisicoes_usadas INTEGER DEFAULT 0,
         ativo INTEGER DEFAULT 1,
+        estado_manual TEXT DEFAULT 'ativo',
+        falhas_consecutivas INTEGER DEFAULT 0,
+        ultimo_erro TEXT,
+        cooldown_ate TEXT,
         criado_em TEXT DEFAULT CURRENT_TIMESTAMP
       );
     ''');
@@ -116,6 +122,7 @@ class DBHelper {
         novos INTEGER DEFAULT 0,
         atualizados INTEGER DEFAULT 0,
         tempo_segundos INTEGER DEFAULT 0,
+        detalhes TEXT,
         executado_em TEXT DEFAULT CURRENT_TIMESTAMP
       );
     ''');
@@ -143,6 +150,14 @@ class DBHelper {
       );
     ''');
 
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS cache_kv (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+    ''');
+
     await _seedInitialData(db);
     await _updateSpecificDrivers(db);
   }
@@ -158,6 +173,12 @@ class DBHelper {
       await db.execute("UPDATE fontes_dados SET driver = 'BankSource' WHERE slug IN ('itau', 'bancointer', 'sicredi')");
       await db.execute("UPDATE fontes_dados SET driver = 'SmartLeiloesCaixaSource' WHERE slug = 'smartleiloescaixa'");
       await db.execute("UPDATE fontes_dados SET driver = 'GenericSource' WHERE slug IN ('megaleiloes', 'sodresantoro')");
+    } catch (_) {}
+  }
+
+  Future _safeAlter(Database db, String sql) async {
+    try {
+      await db.execute(sql);
     } catch (_) {}
   }
 
@@ -188,6 +209,23 @@ class DBHelper {
           criado_em TEXT DEFAULT CURRENT_TIMESTAMP
         );
       ''');
+    }
+    if (oldVersion < 4) {
+      await _safeAlter(db, "ALTER TABLE imoveis ADD COLUMN descricao TEXT");
+      await _safeAlter(db, "ALTER TABLE filtros_salvos ADD COLUMN max_paginas INTEGER DEFAULT 5");
+      await _safeAlter(db, "ALTER TABLE tokens_pool ADD COLUMN estado_manual TEXT DEFAULT 'ativo'");
+      await _safeAlter(db, "ALTER TABLE tokens_pool ADD COLUMN falhas_consecutivas INTEGER DEFAULT 0");
+      await _safeAlter(db, "ALTER TABLE tokens_pool ADD COLUMN ultimo_erro TEXT");
+      await _safeAlter(db, "ALTER TABLE tokens_pool ADD COLUMN cooldown_ate TEXT");
+      await _safeAlter(db, "ALTER TABLE logs_cron ADD COLUMN detalhes TEXT");
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS cache_kv (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          expires_at INTEGER NOT NULL
+        );
+      ''');
+      await _updateSpecificDrivers(db);
     }
   }
 
@@ -228,50 +266,53 @@ class DBHelper {
           'municipio': f['municipio'],
           'tipo': f['tipo'],
           'termo_busca': f['termo_busca'],
-          'ativo': 1
+          'max_paginas': 5,
+          'ativo': 1,
         }, conflictAlgorithm: ConflictAlgorithm.ignore);
       }
       await filBatch.commit(noResult: true);
 
-      // Seed inicial do pool de chaves (Scrape.do & Firecrawl) se a tabela estiver vazia
-      final tokCountRes = await db.rawQuery('SELECT COUNT(*) as c FROM tokens_pool');
-      final tokCount = Sqflite.firstIntValue(tokCountRes) ?? 0;
-      if (tokCount == 0) {
-        final tokBatch = db.batch();
-        tokBatch.insert('tokens_pool', {
-          'provedor': 'scrape.do',
-          'token': '40a83d8791a8412a8eeeb57046f34b2e3b9b9532d8b',
-          'limite_mensal': 1000,
-          'requisicoes_usadas': 0,
-          'ativo': 1,
-        });
-        tokBatch.insert('tokens_pool', {
-          'provedor': 'firecrawl',
-          'token': 'fc-02bb7f91511144a4a550f149ff566c95',
-          'limite_mensal': 500,
-          'requisicoes_usadas': 0,
-          'ativo': 1,
-        });
-        await tokBatch.commit(noResult: true);
-      }
-    } catch (e) {
-      // Ignorar erros de seed duplicado
-    }
+      await ensureTokensSeeded(dbOverride: db);
+    } catch (_) {}
   }
 
   // ==========================================
-  // DASHBOARD STATS (IGUAL AO ADMIN.HTML)
+  // CACHE KV (PARIDADE COM CACHE.PHP)
+  // ==========================================
+  Future<String?> getCache(String key) async {
+    final db = await instance.database;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final res = await db.query('cache_kv', where: 'key = ? AND expires_at > ?', whereArgs: [key, now], limit: 1);
+    if (res.isNotEmpty) return res.first['value'] as String;
+    return null;
+  }
+
+  Future<void> setCache(String key, String value, {Duration ttl = const Duration(hours: 6)}) async {
+    final db = await instance.database;
+    final expiresAt = DateTime.now().add(ttl).millisecondsSinceEpoch;
+    await db.insert('cache_kv', {'key': key, 'value': value, 'expires_at': expiresAt}, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<void> clearCache() async {
+    final db = await instance.database;
+    await db.delete('cache_kv');
+  }
+
+  // ==========================================
+  // DASHBOARD STATS
   // ==========================================
   Future<Map<String, dynamic>> getDashboardStats() async {
     final db = await instance.database;
-    final resImoveis = await db.rawQuery('SELECT COUNT(*) as c FROM imoveis');
-    final totalImoveis = Sqflite.firstIntValue(resImoveis) ?? 0;
+    final totalImoveis = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM imoveis')) ?? 0;
+    final totalFiltros = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM filtros_salvos WHERE ativo = 1')) ?? 0;
+    final totalFontes = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM fontes_dados WHERE ativo = 1')) ?? 0;
+    final totalExecucoes = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM logs_cron')) ?? 0;
+    final tokensAtivos = Sqflite.firstIntValue(await db.rawQuery("SELECT COUNT(*) FROM tokens_pool WHERE ativo = 1 AND estado_manual = 'ativo'")) ?? 0;
 
-    final resFiltros = await db.rawQuery('SELECT COUNT(*) as c FROM filtros_salvos WHERE ativo = 1');
-    final totalFiltros = Sqflite.firstIntValue(resFiltros) ?? 0;
-
-    final resExecucoes = await db.rawQuery('SELECT COUNT(*) as c FROM logs_cron');
-    final totalExecucoes = Sqflite.firstIntValue(resExecucoes) ?? 0;
+    final avgRes = await db.rawQuery('SELECT AVG(desconto) as avg_desc FROM imoveis WHERE desconto > 0');
+    final avgDesc = (avgRes.isNotEmpty && avgRes.first['avg_desc'] != null)
+        ? (avgRes.first['avg_desc'] as num).toDouble()
+        : 0.0;
 
     final resUltima = await db.rawQuery('SELECT executado_em FROM logs_cron ORDER BY id DESC LIMIT 1');
     String ultimaSync = '-';
@@ -282,7 +323,10 @@ class DBHelper {
     return {
       'total_imoveis': totalImoveis,
       'total_filtros': totalFiltros,
+      'total_fontes': totalFontes,
       'total_execucoes': totalExecucoes,
+      'tokens_ativos': tokensAtivos,
+      'desconto_medio': avgDesc,
       'ultima_sync': ultimaSync,
     };
   }
@@ -294,6 +338,13 @@ class DBHelper {
     final db = await instance.database;
     final res = await db.query('fontes_dados', orderBy: 'id ASC');
     return res.map((e) => FonteDados.fromMap(e)).toList();
+  }
+
+  Future<FonteDados?> getFonteBySlug(String slug) async {
+    final db = await instance.database;
+    final res = await db.query('fontes_dados', where: 'slug = ?', whereArgs: [slug.toLowerCase()], limit: 1);
+    if (res.isNotEmpty) return FonteDados.fromMap(res.first);
+    return null;
   }
 
   Future<int> saveFonte(FonteDados f) async {
@@ -317,8 +368,21 @@ class DBHelper {
     return await db.delete('fontes_dados', where: 'id = ?', whereArgs: [id]);
   }
 
+  Future<void> recordFonteScrape(String slug, int count) async {
+    final db = await instance.database;
+    await db.rawUpdate(
+      '''
+      UPDATE fontes_dados
+      SET total_coletados = COALESCE(total_coletados, 0) + ?,
+          ultima_coleta = ?
+      WHERE slug = ?
+      ''',
+      [count, DateTime.now().toIso8601String(), slug.toLowerCase()],
+    );
+  }
+
   // ==========================================
-  // GESTÃO DE CHAVES / TOKENS
+  // GESTÃO DE CHAVES / TOKENS (POOL COM SAÚDE)
   // ==========================================
   Future<List<TokenPool>> getTokens() async {
     final db = await instance.database;
@@ -335,16 +399,99 @@ class DBHelper {
     }
   }
 
-  Future<bool> toggleToken(int id, bool currentStatus) async {
+  Future<void> setTokenState(int id, String newState) async {
     final db = await instance.database;
-    final nextStatus = currentStatus ? 0 : 1;
-    await db.update('tokens_pool', {'ativo': nextStatus}, where: 'id = ?', whereArgs: [id]);
-    return nextStatus == 1;
+    final isActive = newState == 'ativo' ? 1 : 0;
+    await db.update(
+      'tokens_pool',
+      {
+        'estado_manual': newState,
+        'ativo': isActive,
+        if (newState == 'ativo') 'falhas_consecutivas': 0,
+        if (newState == 'ativo') 'ultimo_erro': null,
+        if (newState == 'ativo') 'cooldown_ate': null,
+      },
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  Future<bool> toggleToken(int id, bool currentStatus) async {
+    final nextState = currentStatus ? 'pausado' : 'ativo';
+    await setTokenState(id, nextState);
+    return !currentStatus;
+  }
+
+  Future<void> recordTokenSuccess(int id) async {
+    final db = await instance.database;
+    await db.rawUpdate(
+      '''
+      UPDATE tokens_pool
+      SET requisicoes_usadas = COALESCE(requisicoes_usadas, 0) + 1,
+          falhas_consecutivas = 0,
+          ultimo_erro = NULL,
+          cooldown_ate = NULL
+      WHERE id = ?
+      ''',
+      [id],
+    );
+  }
+
+  Future<void> recordTokenFailure(int id, String errorMsg, {bool disableOnQuota = false, int cooldownMinutes = 10}) async {
+    final db = await instance.database;
+    if (disableOnQuota) {
+      await db.update(
+        'tokens_pool',
+        {
+          'ativo': 0,
+          'estado_manual': 'desativado',
+          'ultimo_erro': errorMsg,
+        },
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+    } else {
+      final cooldown = DateTime.now().add(Duration(minutes: cooldownMinutes)).toIso8601String();
+      await db.rawUpdate(
+        '''
+        UPDATE tokens_pool
+        SET falhas_consecutivas = COALESCE(falhas_consecutivas, 0) + 1,
+            ultimo_erro = ?,
+            cooldown_ate = ?
+        WHERE id = ?
+        ''',
+        [errorMsg, cooldown, id],
+      );
+    }
   }
 
   Future<int> deleteToken(int id) async {
     final db = await instance.database;
     return await db.delete('tokens_pool', where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future ensureTokensSeeded({Database? dbOverride}) async {
+    final db = dbOverride ?? await instance.database;
+    final res = await db.rawQuery('SELECT COUNT(*) as c FROM tokens_pool');
+    final c = Sqflite.firstIntValue(res) ?? 0;
+    if (c == 0) {
+      await db.insert('tokens_pool', {
+        'provedor': 'scrape.do',
+        'token': '40a83d8791a8412a8eeeb57046f34b2e3b9b9532d8b',
+        'limite_mensal': 1000,
+        'requisicoes_usadas': 0,
+        'ativo': 1,
+        'estado_manual': 'ativo',
+      });
+      await db.insert('tokens_pool', {
+        'provedor': 'firecrawl',
+        'token': 'fc-02bb7f91511144a4a550f149ff566c95',
+        'limite_mensal': 500,
+        'requisicoes_usadas': 0,
+        'ativo': 1,
+        'estado_manual': 'ativo',
+      });
+    }
   }
 
   // ==========================================
@@ -405,9 +552,7 @@ class DBHelper {
   Future<AlertaImovel?> getAlertaByHash(String hashImovel) async {
     final db = await instance.database;
     final res = await db.query('alertas_imoveis', where: 'hash_imovel = ?', whereArgs: [hashImovel], limit: 1);
-    if (res.isNotEmpty) {
-      return AlertaImovel.fromMap(res.first);
-    }
+    if (res.isNotEmpty) return AlertaImovel.fromMap(res.first);
     return null;
   }
 
@@ -429,7 +574,8 @@ class DBHelper {
     String? busca,
     bool apenasFavoritos = false,
     String ordem = 'desconto_desc',
-    int limit = 50,
+    int limit = 60,
+    int offset = 0,
   }) async {
     final db = await instance.database;
     List<String> whereClauses = ["uf = ? AND status = 'ativo'"];
@@ -445,37 +591,49 @@ class DBHelper {
     }
 
     if (tipo != null && tipo.isNotEmpty && tipo != 'todos') {
-      whereClauses.add("tipo LIKE ?");
-      whereArgs.add('%' + tipo + '%');
+      whereClauses.add("(tipo LIKE ? OR titulo LIKE ?)");
+      whereArgs.addAll(['%$tipo%', '%$tipo%']);
     }
 
     if (dataFinal != null && dataFinal.isNotEmpty) {
-      whereClauses.add("(data_encerramento IS NOT NULL AND data_encerramento <= ?)");
+      whereClauses.add("(data_encerramento IS NOT NULL AND data_encerramento != '' AND data_encerramento <= ?)");
       whereArgs.add(dataFinal);
     }
 
     if (municipios != null && municipios.isNotEmpty) {
       final mClauses = municipios.map((_) => "cidade LIKE ?").join(" OR ");
-      whereClauses.add("(" + mClauses + ")");
+      whereClauses.add("($mClauses)");
       for (var m in municipios) {
-        whereArgs.add('%' + m + '%');
+        whereArgs.add('%$m%');
       }
     }
 
     if (busca != null && busca.trim().isNotEmpty) {
-      whereClauses.add("(titulo LIKE ? OR endereco LIKE ? OR cidade LIKE ? OR nome_leiloeiro LIKE ?)");
-      final b = '%' + busca.trim() + '%';
-      whereArgs.addAll([b, b, b, b]);
+      whereClauses.add("(titulo LIKE ? OR endereco LIKE ? OR cidade LIKE ? OR nome_leiloeiro LIKE ? OR numero_matricula LIKE ?)");
+      final b = '%${busca.trim()}%';
+      whereArgs.addAll([b, b, b, b, b]);
     }
 
     String orderBy = 'COALESCE(desconto, 0) DESC, id DESC';
     switch (ordem) {
-      case 'desconto_asc': orderBy = 'COALESCE(desconto, 0) ASC, id DESC'; break;
-      case 'valor_asc': orderBy = 'COALESCE(valor_leilao, 999999999) ASC, id DESC'; break;
-      case 'valor_desc': orderBy = 'COALESCE(valor_leilao, 0) DESC, id DESC'; break;
-      case 'avaliacao_desc': orderBy = 'COALESCE(valor_avaliacao, 0) DESC, id DESC'; break;
-      case 'encerramento_asc': orderBy = 'data_encerramento ASC, id DESC'; break;
-      case 'recentes': orderBy = 'id DESC'; break;
+      case 'desconto_asc':
+        orderBy = 'COALESCE(desconto, 0) ASC, id DESC';
+        break;
+      case 'valor_asc':
+        orderBy = 'COALESCE(valor_leilao, 999999999) ASC, id DESC';
+        break;
+      case 'valor_desc':
+        orderBy = 'COALESCE(valor_leilao, 0) DESC, id DESC';
+        break;
+      case 'avaliacao_desc':
+        orderBy = 'COALESCE(valor_avaliacao, 0) DESC, id DESC';
+        break;
+      case 'encerramento_asc':
+        orderBy = "CASE WHEN data_encerramento IS NULL OR data_encerramento = '' THEN 1 ELSE 0 END, data_encerramento ASC, id DESC";
+        break;
+      case 'recentes':
+        orderBy = 'id DESC';
+        break;
     }
 
     final result = await db.query(
@@ -484,6 +642,7 @@ class DBHelper {
       whereArgs: whereArgs,
       orderBy: orderBy,
       limit: limit,
+      offset: offset,
     );
 
     return result.map((json) => Imovel.fromMap(json)).toList();
@@ -504,20 +663,30 @@ class DBHelper {
     return Sqflite.firstIntValue(res) ?? 0;
   }
 
+  /// Upsert inteligente: preserva campos enriquecidos existentes se o novo payload vier nulo
   Future<String> upsertImovel(Imovel imovel, {int? filtroId}) async {
     final db = await instance.database;
     final hash = imovel.hashImovel.isNotEmpty
         ? imovel.hashImovel
-        : 'hash_' + imovel.linkOriginal.hashCode.abs().toString();
+        : 'hash_${imovel.linkOriginal.hashCode.abs()}';
 
+    final existing = await db.query('imoveis', where: 'hash_imovel = ?', whereArgs: [hash], limit: 1);
     final map = imovel.toMap();
     map['hash_imovel'] = hash;
+    map['atualizado_em'] = DateTime.now().toIso8601String();
     if (filtroId != null) {
       map['filtro_id'] = filtroId;
     }
 
-    final existing = await db.query('imoveis', where: 'hash_imovel = ?', whereArgs: [hash], limit: 1);
     if (existing.isNotEmpty) {
+      final old = existing.first;
+      for (final key in ['edital', 'link_matricula', 'numero_matricula', 'link_leiloeiro', 'nome_leiloeiro', 'data_encerramento', 'data_inclusao', 'descricao', 'imagem']) {
+        final newVal = map[key];
+        final oldVal = old[key];
+        if ((newVal == null || newVal.toString().trim().isEmpty) && oldVal != null && oldVal.toString().trim().isNotEmpty) {
+          map[key] = oldVal;
+        }
+      }
       await db.update('imoveis', map, where: 'hash_imovel = ?', whereArgs: [hash]);
       return 'updated';
     } else {
@@ -526,6 +695,9 @@ class DBHelper {
     }
   }
 
+  // ==========================================
+  // ROTINAS / FILTROS SALVOS & LOGS
+  // ==========================================
   Future<List<FiltroSalvo>> getFiltros() async {
     final db = await instance.database;
     final res = await db.query('filtros_salvos', orderBy: 'id DESC');
@@ -562,7 +734,7 @@ class DBHelper {
       SELECT l.*, COALESCE(f.nome, 'Rotina Manual') as filtro_nome
       FROM logs_cron l
       LEFT JOIN filtros_salvos f ON f.id = l.filtro_id
-      ORDER BY l.id DESC LIMIT 40
+      ORDER BY l.id DESC LIMIT 50
     ''');
     return res.map((e) => LogCron.fromMap(e)).toList();
   }
@@ -570,28 +742,6 @@ class DBHelper {
   Future clearLogs() async {
     final db = await instance.database;
     await db.delete('logs_cron');
-  }
-
-  Future ensureTokensSeeded() async {
-    final db = await instance.database;
-    final res = await db.rawQuery('SELECT COUNT(*) as c FROM tokens_pool');
-    final c = Sqflite.firstIntValue(res) ?? 0;
-    if (c == 0) {
-      await db.insert('tokens_pool', {
-        'provedor': 'scrape.do',
-        'token': '40a83d8791a8412a8eeeb57046f34b2e3b9b9532d8b',
-        'limite_mensal': 1000,
-        'requisicoes_usadas': 0,
-        'ativo': 1,
-      });
-      await db.insert('tokens_pool', {
-        'provedor': 'firecrawl',
-        'token': 'fc-02bb7f91511144a4a550f149ff566c95',
-        'limite_mensal': 500,
-        'requisicoes_usadas': 0,
-        'ativo': 1,
-      });
-    }
   }
 
   Future<int> insertLog(LogCron log) async {
@@ -604,6 +754,8 @@ class DBHelper {
       'novos': log.novos,
       'atualizados': log.atualizados,
       'tempo_segundos': log.tempoSegundos,
+      'detalhes': log.detalhes,
+      'executado_em': log.executadoEm,
     });
   }
 
@@ -612,8 +764,8 @@ class DBHelper {
     await db.delete('imoveis');
     await db.delete('favoritos');
     await db.delete('alertas_imoveis');
+    await db.delete('cache_kv');
     await _seedInitialData(db);
     await _updateSpecificDrivers(db);
   }
-
 }

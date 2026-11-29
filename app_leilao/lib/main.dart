@@ -1,13 +1,16 @@
 import 'package:flutter/material.dart';
+import 'constants/app_theme.dart';
 import 'constants/colors.dart';
+import 'constants/theme_controller.dart';
 import 'screens/catalog_screen.dart';
 import 'screens/favorites_screen.dart';
 import 'screens/admin_screen.dart';
 import 'screens/settings_screen.dart';
 import 'services/notification_service.dart';
 
-void main() {
+void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await ThemeController.load();
   runApp(const GeoBuscaImoveisApp());
 }
 
@@ -16,35 +19,18 @@ class GeoBuscaImoveisApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Geo Busca Imóveis',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData.dark().copyWith(
-        scaffoldBackgroundColor: AppColors.canvas,
-        primaryColor: AppColors.brand,
-        colorScheme: const ColorScheme.dark(
-          primary: AppColors.brand,
-          surface: AppColors.surface,
-          background: AppColors.canvas,
-          error: AppColors.discount,
-        ),
-        dividerTheme: const DividerThemeData(
-          color: AppColors.border,
-          thickness: 0.8,
-        ),
-        cardTheme: const CardTheme(
-          color: AppColors.surface,
-          elevation: 0,
-          margin: EdgeInsets.zero,
-        ),
-        appBarTheme: const AppBarTheme(
-          backgroundColor: AppColors.canvas,
-          elevation: 0,
-          centerTitle: false,
-          iconTheme: IconThemeData(color: AppColors.textMain),
-        ),
-      ),
-      home: const MainNavigationScreen(),
+    return ValueListenableBuilder<ThemeMode>(
+      valueListenable: ThemeController.mode,
+      builder: (context, currentMode, _) {
+        return MaterialApp(
+          title: 'Geo Busca Imóveis',
+          debugShowCheckedModeBanner: false,
+          theme: AppTheme.light(),
+          darkTheme: AppTheme.dark(),
+          themeMode: currentMode,
+          home: const MainNavigationScreen(),
+        );
+      },
     );
   }
 }
@@ -74,29 +60,37 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = AppColors.isDark(context);
     return Scaffold(
-      body: screens[currentIndex],
+      body: IndexedStack(
+        index: currentIndex,
+        children: screens,
+      ),
       bottomNavigationBar: Container(
-        decoration: const BoxDecoration(
-          color: AppColors.canvas,
-          border: Border(top: BorderSide(color: AppColors.border, width: 0.9)),
+        decoration: BoxDecoration(
+          color: AppColors.surfaceOf(context),
+          border: Border(top: BorderSide(color: AppColors.borderOf(context), width: 1)),
         ),
         child: NavigationBarTheme(
           data: NavigationBarThemeData(
             height: 62,
-            backgroundColor: AppColors.canvas,
-            indicatorColor: AppColors.surfaceElevated,
+            backgroundColor: AppColors.surfaceOf(context),
+            indicatorColor: AppColors.brand.withOpacity(isDark ? 0.18 : 0.12),
             labelTextStyle: MaterialStateProperty.resolveWith((states) {
               if (states.contains(MaterialState.selected)) {
-                return const TextStyle(color: AppColors.brandLight, fontSize: 11, fontWeight: FontWeight.bold);
+                return TextStyle(
+                  color: isDark ? AppColors.brandLight : AppColors.brand,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                );
               }
-              return const TextStyle(color: AppColors.textDim, fontSize: 11);
+              return TextStyle(color: AppColors.textDimOf(context), fontSize: 11);
             }),
             iconTheme: MaterialStateProperty.resolveWith((states) {
               if (states.contains(MaterialState.selected)) {
-                return const IconThemeData(color: AppColors.brandLight, size: 22);
+                return IconThemeData(color: isDark ? AppColors.brandLight : AppColors.brand, size: 22);
               }
-              return const IconThemeData(color: AppColors.textDim, size: 20);
+              return IconThemeData(color: AppColors.textDimOf(context), size: 20);
             }),
           ),
           child: NavigationBar(
@@ -114,9 +108,9 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                 label: 'Favoritos',
               ),
               NavigationDestination(
-                icon: Icon(Icons.sync_alt_outlined),
-                selectedIcon: Icon(Icons.sync_alt),
-                label: 'Rotinas',
+                icon: Icon(Icons.hub_outlined),
+                selectedIcon: Icon(Icons.hub),
+                label: 'Admin & Cron',
               ),
               NavigationDestination(
                 icon: Icon(Icons.tune_outlined),
